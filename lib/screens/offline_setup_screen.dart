@@ -3,6 +3,7 @@ import '../game/ludo_engine.dart';
 import '../models/ludo_types.dart';
 import '../services/session_controller.dart';
 import '../theme/app_theme.dart';
+import '../widgets/token_painter.dart';
 import 'game_screen.dart';
 
 class OfflineSetupScreen extends StatefulWidget {
@@ -289,6 +290,75 @@ class _OfflineSetupScreenState extends State<OfflineSetupScreen> {
                 ),
               );
             }).toList(),
+          ),
+          const SizedBox(height: 18),
+          // Token Shape selector
+          const Text(
+            'Token Shape',
+            style: TextStyle(
+              color: AppTheme.brass,
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.5,
+            ),
+          ),
+          const SizedBox(height: 8),
+          ListenableBuilder(
+            listenable: widget.session,
+            builder: (context, _) => SizedBox(
+              height: 78,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: TokenShape.values.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                itemBuilder: (_, idx) {
+                  final shape = TokenShape.values[idx];
+                  final selected = widget.session.tokenShape == shape;
+                  return InkWell(
+                    onTap: () => widget.session.setTokenShape(shape),
+                    borderRadius: BorderRadius.circular(14),
+                    child: Container(
+                      width: 72,
+                      padding: const EdgeInsets.symmetric(
+                          vertical: 7, horizontal: 6),
+                      decoration: BoxDecoration(
+                        color: selected
+                            ? AppTheme.surfaceElevated
+                            : AppTheme.surface,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: selected
+                              ? AppTheme.brass
+                              : AppTheme.borderSubtle,
+                          width: selected ? 1.8 : 1.0,
+                        ),
+                      ),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          TokenPreviewBadge(
+                            color: LudoColor.red,
+                            shape: shape,
+                            size: 36,
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            shape.label,
+                            style: TextStyle(
+                              color: selected
+                                  ? AppTheme.brass
+                                  : AppTheme.textPrimary,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
           ),
           const SizedBox(height: 18),
           // Rules toggles

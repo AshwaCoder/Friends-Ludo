@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
+import '../models/ludo_types.dart';
 import '../models/player_stats.dart';
+import '../services/session_controller.dart';
 import '../theme/app_theme.dart';
+import '../widgets/token_painter.dart';
 
 class StatsRulesSheets {
   static Future<void> showStats(BuildContext context, PlayerStats stats) {
@@ -47,6 +50,121 @@ class StatsRulesSheets {
     );
   }
 
+  static Future<void> showTokenShapes(
+    BuildContext context,
+    SessionController session,
+  ) {
+    return showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppTheme.bgMid,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => ListenableBuilder(
+        listenable: session,
+        builder: (_, __) => Padding(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 26),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Choose Token Shape',
+                style: TextStyle(
+                  color: AppTheme.ivory,
+                  fontSize: 20,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Previewed on colored start squares for contrast',
+                style: TextStyle(
+                  color: AppTheme.textSecondary,
+                  fontSize: 12.5,
+                ),
+              ),
+              const SizedBox(height: 16),
+              GridView.count(
+                shrinkWrap: true,
+                crossAxisCount: 3,
+                mainAxisSpacing: 10,
+                crossAxisSpacing: 10,
+                childAspectRatio: 0.92,
+                physics: const NeverScrollableScrollPhysics(),
+                children: TokenShape.values.map((shape) {
+                  final selected = session.tokenShape == shape;
+                  return InkWell(
+                    onTap: () => session.setTokenShape(shape),
+                    borderRadius: BorderRadius.circular(16),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 140),
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: selected
+                            ? AppTheme.surfaceElevated
+                            : AppTheme.surface,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: selected
+                              ? AppTheme.brass
+                              : AppTheme.borderSubtle,
+                          width: selected ? 2.0 : 1.0,
+                        ),
+                      ),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          // 2x2 preview sitting on matching colored board swatches
+                          SizedBox(
+                            width: 60,
+                            height: 60,
+                            child: GridView.count(
+                              crossAxisCount: 2,
+                              physics: const NeverScrollableScrollPhysics(),
+                              padding: EdgeInsets.zero,
+                              mainAxisSpacing: 3,
+                              crossAxisSpacing: 3,
+                              children: LudoColor.values.map((c) {
+                                return Container(
+                                  decoration: BoxDecoration(
+                                    color: c.primary,
+                                    borderRadius: BorderRadius.circular(5),
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: TokenPreviewBadge(
+                                    color: c,
+                                    shape: shape,
+                                    size: 24,
+                                  ),
+                                );
+                              }).toList(),
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            shape.label,
+                            style: TextStyle(
+                              color: selected
+                                  ? AppTheme.brass
+                                  : AppTheme.textPrimary,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   static Future<void> showRules(BuildContext context) {
     return showModalBottomSheet<void>(
       context: context,
@@ -72,7 +190,7 @@ class StatsRulesSheets {
             SizedBox(height: 12),
             _RuleRow('Roll a 6', 'Bring a token out of your yard onto the start square and roll again.'),
             _RuleRow('Triple-6 Forfeit', 'Rolling three 6s in a row cancels the 3rd turn (optional rule).'),
-            _RuleRow('Safe Star Squares', 'Tokens on colored start squares and gold stars cannot be captured.'),
+            _RuleRow('Safe Star Squares', 'Tokens on colored start squares (white star) and black star squares cannot be captured.'),
             _RuleRow('Capture Bonus', 'Landing on an opponent outside a safe square sends them back to yard and grants an extra roll.'),
             _RuleRow('Exact Finish', 'Roll the exact number needed to move all 4 tokens into your center home triangle.'),
           ],

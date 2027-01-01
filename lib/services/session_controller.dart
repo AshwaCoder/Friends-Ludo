@@ -21,6 +21,7 @@ class SessionController extends ChangeNotifier {
   late final String localPeerId;
   String playerName = 'Player';
   String onlineServerUrl = StorageService.defaultRelayUrl;
+  TokenShape tokenShape = TokenShape.pawn;
   PlayerStats stats = const PlayerStats();
   LudoGameState? savedOfflineGame;
 
@@ -98,6 +99,7 @@ class SessionController extends ChangeNotifier {
     playerName = await storage.loadPlayerName();
     sound.enabled = await storage.loadSoundEnabled();
     onlineServerUrl = await storage.loadServerUrl();
+    tokenShape = await storage.loadTokenShape();
     stats = await storage.loadStats();
     savedOfflineGame = await storage.loadSavedOfflineGame();
     await voice.init();
@@ -122,6 +124,13 @@ class SessionController extends ChangeNotifier {
         ? StorageService.defaultRelayUrl
         : url.trim();
     await storage.saveServerUrl(onlineServerUrl);
+    notifyListeners();
+  }
+
+  Future<void> setTokenShape(TokenShape shape) async {
+    tokenShape = shape;
+    await storage.saveTokenShape(shape);
+    if (sound.enabled) unawaited(sound.play(GameSound.tap));
     notifyListeners();
   }
 

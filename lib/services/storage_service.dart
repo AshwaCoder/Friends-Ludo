@@ -9,6 +9,7 @@ class StorageService {
   static const String _keyServerUrl = 'online_server_url';
   static const String _keySavedOfflineGame = 'saved_offline_game';
   static const String _keyStats = 'player_stats';
+  static const String _keyTokenShape = 'token_shape';
 
   static const String defaultRelayUrl = 'wss://friends-ludo-relay.onrender.com';
 
@@ -81,5 +82,17 @@ class StorageService {
   Future<void> saveStats(PlayerStats stats) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_keyStats, jsonEncode(stats.toJson()));
+  }
+
+  Future<TokenShape> loadTokenShape() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_keyTokenShape);
+    if (raw == null || raw.isEmpty) return TokenShape.pawn;
+    return TokenShape.fromName(raw);
+  }
+
+  Future<void> saveTokenShape(TokenShape shape) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyTokenShape, shape.name);
   }
 }

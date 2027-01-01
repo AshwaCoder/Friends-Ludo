@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/ludo_board_coords.dart';
 import '../models/ludo_types.dart';
 import '../theme/app_theme.dart';
+import 'token_painter.dart';
 
 class LudoBoard extends StatefulWidget {
   final LudoGameState state;
@@ -10,6 +11,7 @@ class LudoBoard extends StatefulWidget {
   final LudoColor? animatingColor;
   final int? animatingTokenId;
   final int? animatingStep;
+  final TokenShape tokenShape;
   final void Function(int tokenId)? onTokenTap;
 
   const LudoBoard({
@@ -19,6 +21,7 @@ class LudoBoard extends StatefulWidget {
     this.animatingColor,
     this.animatingTokenId,
     this.animatingStep,
+    this.tokenShape = TokenShape.pawn,
     this.onTokenTap,
   });
 
@@ -191,6 +194,7 @@ class _LudoBoardState extends State<LudoBoard>
                       painter: _LudoBoardPainter(
                         state: widget.state,
                         visuals: visuals,
+                        tokenShape: widget.tokenShape,
                         pulse: _pulseCtrl.value,
                       ),
                     );
@@ -224,11 +228,13 @@ class _TokenVisual {
 class _LudoBoardPainter extends CustomPainter {
   final LudoGameState state;
   final List<_TokenVisual> visuals;
+  final TokenShape tokenShape;
   final double pulse;
 
   _LudoBoardPainter({
     required this.state,
     required this.visuals,
+    required this.tokenShape,
     required this.pulse,
   });
 
@@ -269,7 +275,7 @@ class _LudoBoardPainter extends CustomPainter {
       }
     }
 
-    // Color start squares + subtle directional arrows
+    // Color start squares with crisp white star
     for (final color in LudoColor.values) {
       final pos = LudoBoardCoords.outerTrack[color.startTrackIndex];
       final rect = Rect.fromLTWH(pos.col * c, pos.row * c, c, c);
@@ -277,15 +283,15 @@ class _LudoBoardPainter extends CustomPainter {
       canvas.drawRect(
         rect,
         Paint()
-          ..color = Colors.white.withValues(alpha: 0.4)
+          ..color = Colors.white.withValues(alpha: 0.45)
           ..style = PaintingStyle.stroke
           ..strokeWidth = 1.0,
       );
       _drawStar(
         canvas,
         rect.center,
-        c * 0.31,
-        Colors.white.withValues(alpha: 0.85),
+        c * 0.36,
+        Colors.white,
         Colors.transparent,
       );
     }
@@ -296,21 +302,16 @@ class _LudoBoardPainter extends CustomPainter {
     _drawEntryArrow(canvas, LudoBoardCoords.outerTrack[24].toCenterOffset(c), c, pi, LudoColor.yellow.primary);
     _drawEntryArrow(canvas, LudoBoardCoords.outerTrack[37].toCenterOffset(c), c, -pi / 2, LudoColor.blue.primary);
 
-    // Safe star squares
+    // Safe star squares — crisp solid black star on ivory cell
     if (state.rules.safeStarsEnabled) {
       for (final idx in LudoBoardCoords.starTrackIndices) {
         final center = LudoBoardCoords.outerTrack[idx].toCenterOffset(c);
-        canvas.drawCircle(
-          center,
-          c * 0.38,
-          Paint()..color = const Color(0xFFEDE2CE),
-        );
         _drawStar(
           canvas,
           center,
-          c * 0.31,
-          const Color(0xFFA88A52),
-          const Color(0xFF7B6132),
+          c * 0.35,
+          const Color(0xFF161412),
+          Colors.transparent,
         );
       }
     }
@@ -509,87 +510,37 @@ class _LudoBoardPainter extends CustomPainter {
   void _drawToken(Canvas canvas, _TokenVisual v) {
     final c = v.center;
     final r = v.radius;
-    final lift = v.isAnimating ? -r * 0.45 : (v.isSelectable ? -r * 0.14 * pulse : 0.0);
-    final drawCenter = Offset(c.dx, c.dy + lift);
+    final lift =
+        v.isAnimating ? -r * 0.48 : (v.isSelectable ? -r * 0.16 * pulse : 0.0);
 
     // Pulsing selection halo for legal movable tokens
     if (v.isSelectable) {
-      final haloR = r * (1.28 + 0.28 * pulse);
+      final haloR = r * (1.32 + 0.28 * pulse);
       canvas.drawCircle(
         c,
         haloR,
         Paint()
-          ..color = v.token.color.primary.withValues(alpha: 0.35 - 0.18 * pulse)
+          ..color = v.token.color.tokenLight.withValues(alpha: 0.34 - 0.16 * pulse)
           ..style = PaintingStyle.fill,
       );
       canvas.drawCircle(
         c,
-        r * (1.16 + 0.18 * pulse),
+        r * (1.20 + 0.18 * pulse),
         Paint()
-          ..color = Colors.white.withValues(alpha: 0.92)
+          ..color = Colors.white.withValues(alpha: 0.94)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.0,
+          ..strokeWidth = 2.1,
       );
     }
 
-    // Soft ground shadow
-    canvas.drawOval(
-      Rect.fromCenter(
-        center: Offset(c.dx, c.dy + r * 0.28),
-        width: r * 1.9,
-        height: r * 1.35,
-      ),
-      Paint()..color = Colors.black.withValues(alpha: v.isAnimating ? 0.22 : 0.32),
-    );
-
-    // Outer white porcelain rim
-    canvas.drawCircle(drawCenter, r, Paint()..color = const Color(0xFFFFFDF8));
-    canvas.drawCircle(
-      drawCenter,
-      r,
-      Paint()
-        ..color = v.token.color.deep.withValues(alpha: 0.6)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.0,
-    );
-
-    // 3D glossy colored dome
-    final innerR = r * 0.78;
-    final domeRect = Rect.fromCircle(center: drawCenter, radius: innerR);
-    canvas.drawCircle(
-      drawCenter,
-      innerR,
-      Paint()
-        ..shader = RadialGradient(
-          center: const Alignment(-0.35, -0.35),
-          radius: 0.95,
-          colors: [
-            Color.lerp(v.token.color.primary, Colors.white, 0.38)!,
-            v.token.color.primary,
-            v.token.color.deep,
-          ],
-          stops: const [0.0, 0.55, 1.0],
-        ).createShader(domeRect),
-    );
-
-    // Inner crown ring
-    canvas.drawCircle(
-      drawCenter,
-      innerR * 0.5,
-      Paint()
-        ..color = Colors.white.withValues(alpha: 0.35)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.1,
-    );
-
-    // Specular glaze highlight
-    canvas.drawOval(
-      Rect.fromCenter(
-        center: Offset(drawCenter.dx - innerR * 0.3, drawCenter.dy - innerR * 0.32),
-        width: innerR * 0.52,
-        height: innerR * 0.3,
-      ),
-      Paint()..color = Colors.white.withValues(alpha: 0.52),
+    TokenPainter.drawToken(
+      canvas,
+      center: c,
+      radius: r,
+      color: v.token.color,
+      shape: tokenShape,
+      liftY: lift,
+      isAnimating: v.isAnimating,
     );
   }
 
