@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import '../game/ludo_engine.dart';
 import '../models/ludo_types.dart';
 import '../services/session_controller.dart';
 import '../theme/app_theme.dart';
@@ -24,21 +23,44 @@ class _OfflineSetupScreenState extends State<OfflineSetupScreen> {
   @override
   void initState() {
     super.initState();
-    _seats = LudoEngine.defaultOfflineSeats(
-      playerCount: 4,
-      humanCount: 1,
-      aiDifficulty: _difficulty,
-    );
-    _seats[0] = _seats[0].copyWith(name: widget.session.playerName);
+    _seats = [
+      PlayerSeat(
+        color: LudoColor.red,
+        name: 'Red Bot',
+        kind: PlayerKind.ai,
+        aiDifficulty: _difficulty,
+        isReady: true,
+      ),
+      PlayerSeat(
+        color: LudoColor.green,
+        name: 'Green Bot',
+        kind: PlayerKind.ai,
+        aiDifficulty: _difficulty,
+        isReady: true,
+      ),
+      PlayerSeat(
+        color: LudoColor.yellow,
+        name: 'Yellow Bot',
+        kind: PlayerKind.ai,
+        aiDifficulty: _difficulty,
+        isReady: true,
+      ),
+      PlayerSeat(
+        color: LudoColor.blue,
+        name: widget.session.playerName,
+        kind: PlayerKind.human,
+        isReady: true,
+      ),
+    ];
   }
 
   void _applyPlayerCount(int count) {
     setState(() {
       _playerCount = count;
       final activeColors = count == 2
-          ? [LudoColor.red, LudoColor.yellow]
+          ? [LudoColor.blue, LudoColor.green]
           : count == 3
-              ? [LudoColor.red, LudoColor.green, LudoColor.yellow]
+              ? [LudoColor.blue, LudoColor.red, LudoColor.green]
               : LudoColor.values;
       _seats = LudoColor.values.map((color) {
         final existing = _seats.firstWhere((s) => s.color == color);
@@ -426,7 +448,7 @@ class _OfflineSetupScreenState extends State<OfflineSetupScreen> {
           ElevatedButton.icon(
             onPressed: _startMatch,
             icon: const Icon(Icons.play_arrow_rounded, size: 22),
-            label: const Text('Start Match'),
+            label: const Text('Start Game'),
           ),
         ],
       ),

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../models/ludo_board_coords.dart';
 import '../models/ludo_types.dart';
 import '../services/session_controller.dart';
 import '../theme/app_theme.dart';
@@ -20,11 +21,11 @@ class GameScreen extends StatelessWidget {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: AppTheme.surface,
-        title: const Text('Leave Match?'),
+        title: const Text('Leave Game?'),
         content: Text(
           session.isNetworkGame
               ? 'You will disconnect from this room and voice chat.'
-              : 'Your offline match is auto-saved so you can resume anytime.',
+              : 'Your offline game is auto-saved so you can resume anytime.',
         ),
         actions: [
           TextButton(
@@ -45,6 +46,58 @@ class GameScreen extends StatelessWidget {
     return false;
   }
 
+  Widget _buildCornerWithDice({
+    required LudoGameState state,
+    required LudoColor color,
+    required bool isGameOver,
+    required bool alignRight,
+  }) {
+    final seat = state.seatFor(color);
+    if (!seat.isActive) {
+      return const SizedBox(height: 54);
+    }
+
+    final isTurn = state.currentTurn == color && !isGameOver;
+    final isLocalSeat = session.isNetworkGame
+        ? session.myColor == color
+        : (seat.kind == PlayerKind.human && color == session.perspectiveColor);
+    final canRollHere = isTurn && session.canRollDice;
+    final isRollingHere = isTurn && session.isRollingDice;
+    final diceValue = session.diceValueFor(color);
+
+    final panel = Expanded(
+      child: PlayerPanel(
+        seat: seat,
+        finishedCount: state.finishedCount(color),
+        isCurrentTurn: isTurn,
+        isLocalPlayer: isLocalSeat,
+        isSpeaking: session.isColorSpeaking(color),
+        bubble: session.activeBubbles[color],
+        alignRight: alignRight,
+      ),
+    );
+
+    final dice = AnimatedOpacity(
+      duration: const Duration(milliseconds: 180),
+      opacity: isTurn ? 1.0 : 0.42,
+      child: DiceWidget(
+        value: diceValue,
+        accentColor: color.primary,
+        isRolling: isRollingHere,
+        isEnabled: canRollHere,
+        size: isTurn ? 46 : 38,
+        onTap: canRollHere ? () => session.rollDice() : null,
+      ),
+    );
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: alignRight
+          ? [dice, const SizedBox(width: 6), panel]
+          : [panel, const SizedBox(width: 6), dice],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -57,10 +110,9 @@ class GameScreen extends StatelessWidget {
           );
         }
 
+        final bottomLeftColor = session.perspectiveColor;
+        final corners = LudoBoardCoords.cornerColorsFor(bottomLeftColor);
         final currentSeat = state.seatFor(state.currentTurn);
-        final diceValue = session.isRollingDice
-            ? session.rollingDiceValue
-            : (state.lastDiceValue ?? session.rollingDiceValue);
         final isGameOver = state.phase == TurnPhase.gameOver;
 
         return PopScope(
@@ -88,7 +140,7 @@ class GameScreen extends StatelessWidget {
                   ),
                   child: SafeArea(
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+                      padding: const EdgeInsets.fromLTRB(10, 6, 10, 10),
                       child: Column(
                         children: [
                           // Top compact toolbar
@@ -154,47 +206,31 @@ class GameScreen extends StatelessWidget {
                             ],
                           ),
                           const SizedBox(height: 6),
-                          // Top player corners: Red (left) & Green (right)
+                          // Top corner players WITH their own dice
                           Row(
                             crossAxisAlignment: CrossAxisAlignment.end,
                             children: [
                               Expanded(
-                                child: PlayerPanel(
-                                  seat: state.seatFor(LudoColor.red),
-                                  finishedCount:
-                                      state.finishedCount(LudoColor.red),
-                                  isCurrentTurn:
-                                      state.currentTurn == LudoColor.red &&
-                                          !isGameOver,
-                                  isLocalPlayer:
-                                      session.myColor == LudoColor.red,
-                                  isSpeaking:
-                                      session.isColorSpeaking(LudoColor.red),
-                                  bubble: session.activeBubbles[LudoColor.red],
+                                child: _buildCornerWithDice(
+                                  state: state,
+                                  color: corners.topLeft,
+                                  isGameOver: isGameOver,
+                                  alignRight: false,
                                 ),
                               ),
-                              const SizedBox(width: 10),
+                              const SizedBox(width: 8),
                               Expanded(
-                                child: PlayerPanel(
-                                  seat: state.seatFor(LudoColor.green),
-                                  finishedCount:
-                                      state.finishedCount(LudoColor.green),
-                                  isCurrentTurn:
-                                      state.currentTurn == LudoColor.green &&
-                                          !isGameOver,
-                                  isLocalPlayer:
-                                      session.myColor == LudoColor.green,
-                                  isSpeaking:
-                                      session.isColorSpeaking(LudoColor.green),
-                                  bubble:
-                                      session.activeBubbles[LudoColor.green],
+                                child: _buildCornerWithDice(
+                                  state: state,
+                                  color: corners.topRight,
+                                  isGameOver: isGameOver,
                                   alignRight: true,
                                 ),
                               ),
                             ],
                           ),
                           const SizedBox(height: 8),
-                          // Ludo Board centered
+                          // Rotated Ludo Board (user ALWAYS at bottom-left!)
                           Expanded(
                             child: Center(
                               child: LudoBoard(
@@ -204,126 +240,80 @@ class GameScreen extends StatelessWidget {
                                 animatingTokenId: session.animatingTokenId,
                                 animatingStep: session.animatingStep,
                                 tokenShape: session.tokenShape,
+                                bottomLeftColor: bottomLeftColor,
                                 onTokenTap: (id) => session.moveToken(id),
                               ),
                             ),
                           ),
                           const SizedBox(height: 8),
-                          // Bottom player corners: Blue (left) & Yellow (right)
+                          // Bottom corner players (user ALWAYS at bottom-left!) WITH their own dice
                           Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Expanded(
-                                child: PlayerPanel(
-                                  seat: state.seatFor(LudoColor.blue),
-                                  finishedCount:
-                                      state.finishedCount(LudoColor.blue),
-                                  isCurrentTurn:
-                                      state.currentTurn == LudoColor.blue &&
-                                          !isGameOver,
-                                  isLocalPlayer:
-                                      session.myColor == LudoColor.blue,
-                                  isSpeaking:
-                                      session.isColorSpeaking(LudoColor.blue),
-                                  bubble: session.activeBubbles[LudoColor.blue],
+                                child: _buildCornerWithDice(
+                                  state: state,
+                                  color: corners.bottomLeft,
+                                  isGameOver: isGameOver,
+                                  alignRight: false,
                                 ),
                               ),
-                              const SizedBox(width: 10),
+                              const SizedBox(width: 8),
                               Expanded(
-                                child: PlayerPanel(
-                                  seat: state.seatFor(LudoColor.yellow),
-                                  finishedCount:
-                                      state.finishedCount(LudoColor.yellow),
-                                  isCurrentTurn:
-                                      state.currentTurn == LudoColor.yellow &&
-                                          !isGameOver,
-                                  isLocalPlayer:
-                                      session.myColor == LudoColor.yellow,
-                                  isSpeaking:
-                                      session.isColorSpeaking(LudoColor.yellow),
-                                  bubble:
-                                      session.activeBubbles[LudoColor.yellow],
+                                child: _buildCornerWithDice(
+                                  state: state,
+                                  color: corners.bottomRight,
+                                  isGameOver: isGameOver,
                                   alignRight: true,
                                 ),
                               ),
                             ],
                           ),
-                          const SizedBox(height: 10),
-                          // Interactive Dice & Status Dock
+                          const SizedBox(height: 8),
+                          // Compact live turn & event banner
                           Container(
+                            width: double.infinity,
                             padding: const EdgeInsets.symmetric(
-                                horizontal: 14, vertical: 10),
+                                horizontal: 12, vertical: 7),
                             decoration: BoxDecoration(
                               color: AppTheme.surface,
-                              borderRadius: BorderRadius.circular(18),
+                              borderRadius: BorderRadius.circular(14),
                               border: Border.all(
                                 color: session.canRollDice
                                     ? state.currentTurn.primary
-                                        .withValues(alpha: 0.75)
+                                        .withValues(alpha: 0.7)
                                     : AppTheme.borderSubtle,
-                                width: session.canRollDice ? 1.6 : 1.0,
                               ),
                             ),
                             child: Row(
                               children: [
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Row(
-                                        children: [
-                                          Container(
-                                            width: 9,
-                                            height: 9,
-                                            decoration: BoxDecoration(
-                                              shape: BoxShape.circle,
-                                              color: state.currentTurn.primary,
-                                            ),
-                                          ),
-                                          const SizedBox(width: 6),
-                                          Flexible(
-                                            child: Text(
-                                              session.canRollDice
-                                                  ? '${currentSeat.name} — Tap Dice!'
-                                                  : (state.phase ==
-                                                              TurnPhase
-                                                                  .waitingForMove &&
-                                                          session.isMyTurn
-                                                      ? 'Tap a glowing token!'
-                                                      : '${currentSeat.name}\'s turn'),
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: const TextStyle(
-                                                color: AppTheme.textPrimary,
-                                                fontSize: 14,
-                                                fontWeight: FontWeight.w800,
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                      const SizedBox(height: 3),
-                                      Text(
-                                        state.lastEventMessage ?? '',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          color: AppTheme.textSecondary,
-                                          fontSize: 12,
-                                        ),
-                                      ),
-                                    ],
+                                Container(
+                                  width: 8,
+                                  height: 8,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: state.currentTurn.primary,
                                   ),
                                 ),
-                                const SizedBox(width: 12),
-                                DiceWidget(
-                                  value: diceValue,
-                                  accentColor: state.currentTurn.primary,
-                                  isRolling: session.isRollingDice,
-                                  isEnabled: session.canRollDice,
-                                  size: 54,
-                                  onTap: () => session.rollDice(),
+                                const SizedBox(width: 7),
+                                Expanded(
+                                  child: Text(
+                                    session.canRollDice
+                                        ? '${currentSeat.name} — Tap your dice!'
+                                        : (state.phase ==
+                                                    TurnPhase.waitingForMove &&
+                                                session.isMyTurn
+                                            ? 'Tap a glowing token!'
+                                            : (state.lastEventMessage ??
+                                                '${currentSeat.name}\'s turn')),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: AppTheme.textPrimary,
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
                                 ),
                               ],
                             ),
@@ -363,7 +353,7 @@ class _VictoryDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final winnerColor = state.winner ?? LudoColor.red;
+    final winnerColor = state.winner ?? LudoColor.blue;
     final winnerSeat = state.seatFor(winnerColor);
 
     return ColoredBox(

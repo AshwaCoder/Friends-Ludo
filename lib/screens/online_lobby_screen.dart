@@ -344,7 +344,7 @@ class _OnlineLobbyScreenState extends State<OnlineLobbyScreen> {
                                 Clipboard.setData(
                                   ClipboardData(
                                     text:
-                                        'Join my Friends Ludo match! Room Code: ${lobby.roomCode}',
+                                        'Join my Friends Ludo game! Room Code: ${lobby.roomCode}',
                                   ),
                                 );
                                 ScaffoldMessenger.of(context).showSnackBar(
@@ -428,7 +428,7 @@ class _OnlineLobbyScreenState extends State<OnlineLobbyScreen> {
                           ? () => widget.session.startNetworkGame()
                           : null,
                       icon: const Icon(Icons.play_arrow_rounded),
-                      label: const Text('Start Online Match'),
+                      label: const Text('Start Online Game'),
                     )
                   else
                     const Center(

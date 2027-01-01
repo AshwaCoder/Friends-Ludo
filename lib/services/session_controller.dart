@@ -44,6 +44,9 @@ class SessionController extends ChangeNotifier {
   // Animation state
   bool isRollingDice = false;
   int rollingDiceValue = 1;
+  final Map<LudoColor, int> lastDiceByColor = {
+    for (final c in LudoColor.values) c: 1,
+  };
   bool isAnimatingMove = false;
   LudoColor? animatingColor;
   int? animatingTokenId;
@@ -68,6 +71,29 @@ class SessionController extends ChangeNotifier {
   }
 
   bool get isNetworkGame => mode != GameMode.offline;
+
+  /// Color placed at the bottom-left corner of the board (always the local user).
+  LudoColor get perspectiveColor {
+    if (myColor != null) return myColor!;
+    final s = gameState;
+    if (s != null) {
+      for (final seat in s.activeSeats) {
+        if (seat.kind == PlayerKind.human) return seat.color;
+      }
+      if (s.activeSeats.isNotEmpty) return s.activeSeats.first.color;
+    }
+    return LudoColor.blue;
+  }
+
+  int diceValueFor(LudoColor color) {
+    final s = gameState;
+    if (s != null && s.currentTurn == color) {
+      if (isRollingDice) return rollingDiceValue;
+      if (s.lastDiceValue != null) return s.lastDiceValue!;
+    }
+    return lastDiceByColor[color] ?? 1;
+  }
+
   String? get roomCode =>
       _onlineSession?.roomCode ??
       _lanHost?.roomCode ??
@@ -157,6 +183,16 @@ class SessionController extends ChangeNotifier {
 
   // ───────────────────────── OFFLINE MODE ─────────────────────────
 
+  void _persistOfflineGame(LudoGameState? state) {
+    if (state == null || state.phase == TurnPhase.gameOver) {
+      savedOfflineGame = null;
+      unawaited(storage.saveOfflineGame(null));
+      return;
+    }
+    savedOfflineGame = state;
+    unawaited(storage.saveOfflineGame(state));
+  }
+
   void startOfflineGame({
     required List<PlayerSeat> seats,
     required LudoRules rules,
@@ -166,20 +202,25 @@ class SessionController extends ChangeNotifier {
     isHost = true;
     myColor = null;
     gameState = LudoEngine.createNewGame(seats: seats, rules: rules);
-    savedOfflineGame = gameState;
-    unawaited(storage.saveOfflineGame(gameState));
+    _persistOfflineGame(gameState);
     unawaited(sound.play(GameSound.turnBell));
     notifyListeners();
     _scheduleAiIfNeeded();
   }
 
-  void resumeOfflineGame() {
-    if (savedOfflineGame == null) return;
+  Future<void> resumeOfflineGame() async {
+    final target = savedOfflineGame ?? await storage.loadSavedOfflineGame();
+    if (target == null || target.phase == TurnPhase.gameOver) return;
     _resetSessionState();
     mode = GameMode.offline;
     isHost = true;
     myColor = null;
-    gameState = savedOfflineGame;
+    savedOfflineGame = target;
+    gameState = target;
+    if (target.lastDiceValue != null) {
+      rollingDiceValue = target.lastDiceValue!;
+      lastDiceByColor[target.currentTurn] = target.lastDiceValue!;
+    }
     notifyListeners();
     _scheduleAiIfNeeded();
   }
@@ -493,7 +534,8 @@ class SessionController extends ChangeNotifier {
       final (next, outcome) = LudoEngine.rollDice(s, forcedValue: forcedValue);
       gameState = next;
       rollingDiceValue = outcome.value;
-      unawaited(storage.saveOfflineGame(gameState));
+      lastDiceByColor[outcome.color] = outcome.value;
+      _persistOfflineGame(gameState);
       if (outcome.forfeitedByTripleSix) {
         unawaited(sound.play(GameSound.capture, volume: 0.55));
       } else if (outcome.autoSkipped) {
@@ -508,6 +550,8 @@ class SessionController extends ChangeNotifier {
       }
       notifyListeners();
       _scheduleAiIfNeeded();
+    } else if (_onlineSession != null) {
+      _onlineSession!.requestRoll(forcedValue: forcedValue);
     } else if (_lanHost != null) {
       _lanHost!.hostRollDice(actorPeerId: localPeerId, forcedValue: forcedValue);
     } else if (_client != null) {
@@ -532,10 +576,12 @@ class SessionController extends ChangeNotifier {
       await _animateMove(color, tokenId, fromStep, toStep);
       gameState = next;
       _playOutcomeSound(outcome);
-      unawaited(storage.saveOfflineGame(gameState));
+      _persistOfflineGame(gameState);
       _maybeRecordGameStats(next);
       notifyListeners();
       _scheduleAiIfNeeded();
+    } else if (_onlineSession != null) {
+      _onlineSession!.requestMove(tokenId);
     } else if (_lanHost != null) {
       _lanHost!.hostMoveToken(tokenId, actorPeerId: localPeerId);
     } else if (_client != null) {
@@ -545,6 +591,9 @@ class SessionController extends ChangeNotifier {
 
   Future<void> _applyRemoteGameState(LudoGameState incoming) async {
     final prev = gameState;
+    if (incoming.lastDiceValue != null) {
+      lastDiceByColor[incoming.currentTurn] = incoming.lastDiceValue!;
+    }
     if (prev != null &&
         prev.lastDiceValue != incoming.lastDiceValue &&
         incoming.lastDiceValue != null &&
@@ -669,7 +718,8 @@ class SessionController extends ChangeNotifier {
           final (next, outcome) = LudoEngine.rollDice(current);
           gameState = next;
           rollingDiceValue = outcome.value;
-          unawaited(storage.saveOfflineGame(gameState));
+          lastDiceByColor[outcome.color] = outcome.value;
+          _persistOfflineGame(gameState);
           notifyListeners();
           _scheduleAiIfNeeded();
         } else if (_onlineSession != null && isHost) {
@@ -695,7 +745,7 @@ class SessionController extends ChangeNotifier {
           await _animateMove(current.currentTurn, chosenId, token.step, toStep);
           gameState = next;
           _playOutcomeSound(outcome);
-          unawaited(storage.saveOfflineGame(gameState));
+          _persistOfflineGame(gameState);
           _maybeRecordGameStats(next);
           notifyListeners();
           _scheduleAiIfNeeded();
@@ -714,7 +764,7 @@ class SessionController extends ChangeNotifier {
     if (gameWinHandled || state.phase != TurnPhase.gameOver) return;
     gameWinHandled = true;
     final winner = state.winner;
-    final trackedColor = myColor ?? LudoColor.red;
+    final trackedColor = perspectiveColor;
     final won = winner == trackedColor;
     stats = stats.recordGame(
       won: won,
@@ -816,6 +866,15 @@ class SessionController extends ChangeNotifier {
   Future<void> leaveSession() async {
     _aiTimer?.cancel();
     _diceAnimTimer?.cancel();
+    if (mode == GameMode.offline && gameState != null) {
+      if (gameState!.phase == TurnPhase.gameOver) {
+        savedOfflineGame = null;
+        await storage.saveOfflineGame(null);
+      } else {
+        savedOfflineGame = gameState;
+        await storage.saveOfflineGame(gameState);
+      }
+    }
     await voice.stopSession();
     await _onlineSession?.dispose();
     _onlineSession = null;
@@ -841,6 +900,10 @@ class SessionController extends ChangeNotifier {
     gameState = null;
     errorMessage = null;
     isRollingDice = false;
+    rollingDiceValue = 1;
+    for (final c in LudoColor.values) {
+      lastDiceByColor[c] = 1;
+    }
     isAnimatingMove = false;
     animatingColor = null;
     animatingTokenId = null;
