@@ -59,9 +59,8 @@ class GameScreen extends StatelessWidget {
     }
 
     final isTurn = state.currentTurn == color && !isGameOver;
-    final isLocalSeat = session.isNetworkGame
-        ? session.myColor == color
-        : (seat.kind == PlayerKind.human && color == session.perspectiveColor);
+    final resolvedLocal = session.resolveLocalUserColor(state);
+    final isLocalSeat = resolvedLocal == color && seat.kind == PlayerKind.human;
     final canRollHere = isTurn && session.canRollDice;
     final isRollingHere = isTurn && session.isRollingDice;
     final diceValue = session.diceValueFor(color);
@@ -460,6 +459,7 @@ class _VictoryDialog extends StatelessWidget {
                           session.startOfflineGame(
                             seats: state.seats,
                             rules: state.rules,
+                            userColor: session.perspectiveColor,
                           );
                         },
                         child: const Text('Play Again'),
