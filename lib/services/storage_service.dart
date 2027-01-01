@@ -1,0 +1,85 @@
+import 'dart:convert';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../models/ludo_types.dart';
+import '../models/player_stats.dart';
+
+class StorageService {
+  static const String _keyPlayerName = 'player_name';
+  static const String _keySoundEnabled = 'sound_enabled';
+  static const String _keyServerUrl = 'online_server_url';
+  static const String _keySavedOfflineGame = 'saved_offline_game';
+  static const String _keyStats = 'player_stats';
+
+  static const String defaultRelayUrl = 'wss://friends-ludo-relay.onrender.com';
+
+  Future<String> loadPlayerName() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_keyPlayerName) ?? 'Player';
+  }
+
+  Future<void> savePlayerName(String name) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyPlayerName, name.trim().isEmpty ? 'Player' : name.trim());
+  }
+
+  Future<bool> loadSoundEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_keySoundEnabled) ?? true;
+  }
+
+  Future<void> saveSoundEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keySoundEnabled, enabled);
+  }
+
+  Future<String> loadServerUrl() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getString(_keyServerUrl);
+    if (saved == null || saved.trim().isEmpty) return defaultRelayUrl;
+    return saved.trim();
+  }
+
+  Future<void> saveServerUrl(String url) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyServerUrl, url.trim());
+  }
+
+  Future<LudoGameState?> loadSavedOfflineGame() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_keySavedOfflineGame);
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      final state = LudoGameState.fromJson(map);
+      if (state.phase == TurnPhase.gameOver) return null;
+      return state;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> saveOfflineGame(LudoGameState? state) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (state == null || state.phase == TurnPhase.gameOver) {
+      await prefs.remove(_keySavedOfflineGame);
+      return;
+    }
+    await prefs.setString(_keySavedOfflineGame, jsonEncode(state.toJson()));
+  }
+
+  Future<PlayerStats> loadStats() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_keyStats);
+    if (raw == null || raw.isEmpty) return const PlayerStats();
+    try {
+      return PlayerStats.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+    } catch (_) {
+      return const PlayerStats();
+    }
+  }
+
+  Future<void> saveStats(PlayerStats stats) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyStats, jsonEncode(stats.toJson()));
+  }
+}

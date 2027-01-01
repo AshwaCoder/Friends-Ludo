@@ -1,0 +1,87 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  pull_request:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Recreate Android Project Scaffold
+        run: |
+          flutter create . --project-name friends_ludo --org com.friendsludo.app --platforms=android
+          rm -f test/widget_test.dart
+
+      - name: Configure Android Manifest and Voice Plugin
+        run: python3 android_config/patch_android.py
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze code
+        run: |
+          set -o pipefail
+          flutter analyze --no-fatal-infos 2>&1 | tee /tmp/analyze.txt || {
+            echo '### flutter analyze output' >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            cat /tmp/analyze.txt >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+
+      - name: Run tests
+        run: |
+          set -o pipefail
+          flutter test -r expanded 2>&1 | tee /tmp/test.txt || {
+            echo '### flutter test output' >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            tail -n 120 /tmp/test.txt >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+
+      - name: Build Release APK
+        run: flutter build apk --release
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: friends-ludo-release
+          path: build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Publish Latest GitHub Release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp build/app/outputs/flutter-apk/app-release.apk FriendsLudo.apk
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest FriendsLudo.apk --clobber
+          else
+            gh release create latest FriendsLudo.apk \
+              --title "Friends Ludo (latest)" \
+              --notes "Latest Android APK build from main. Direct download: FriendsLudo.apk" \
+              --latest
+          fi

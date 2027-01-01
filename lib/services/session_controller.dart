@@ -1,0 +1,737 @@
+import 'dart:async';
+import 'dart:math';
+import 'package:flutter/foundation.dart';
+import '../audio/sound_service.dart';
+import '../audio/voice_service.dart';
+import '../game/ludo_ai.dart';
+import '../game/ludo_engine.dart';
+import '../models/chat_message.dart';
+import '../models/ludo_types.dart';
+import '../models/net_messages.dart';
+import '../models/player_stats.dart';
+import 'lan_host_server.dart';
+import 'multiplayer_client.dart';
+import 'storage_service.dart';
+
+class SessionController extends ChangeNotifier {
+  final StorageService storage = StorageService();
+  final SoundService sound = SoundService();
+  final VoiceService voice = VoiceService();
+
+  late final String localPeerId;
+  String playerName = 'Player';
+  String onlineServerUrl = StorageService.defaultRelayUrl;
+  PlayerStats stats = const PlayerStats();
+  LudoGameState? savedOfflineGame;
+
+  GameMode mode = GameMode.offline;
+  bool isHost = true;
+  LudoColor? myColor;
+
+  LanHostServer? _lanHost;
+  MultiplayerClient? _client;
+
+  LobbyState? lobby;
+  LudoGameState? gameState;
+  String? errorMessage;
+  bool isConnecting = false;
+  bool isConnected = false;
+
+  // Animation state
+  bool isRollingDice = false;
+  int rollingDiceValue = 1;
+  bool isAnimatingMove = false;
+  LudoColor? animatingColor;
+  int? animatingTokenId;
+  int? animatingStep;
+  bool gameWinHandled = false;
+
+  // Chat & floating speech bubbles
+  final List<ChatMessage> chatMessages = [];
+  final Map<LudoColor, ChatMessage> activeBubbles = {};
+  final Map<LudoColor, Timer> _bubbleTimers = {};
+  int unreadChatCount = 0;
+  bool chatOpen = false;
+
+  Timer? _aiTimer;
+  Timer? _diceAnimTimer;
+  final Random _rng = Random();
+
+  SessionController() {
+    localPeerId =
+        'p_${DateTime.now().microsecondsSinceEpoch}_${_rng.nextInt(9999)}';
+    voice.onEncodedFrame = _handleOutgoingVoice;
+  }
+
+  bool get isNetworkGame => mode != GameMode.offline;
+  String? get roomCode => _lanHost?.roomCode ?? lobby?.roomCode ?? _client?.roomCode;
+  String? get lanJoinIp => _lanHost?.hostAddress;
+  int? get lanJoinPort => _lanHost?.port;
+  String? get lanQrPayload => _lanHost?.qrPayload;
+
+  bool get isMyTurn {
+    final s = gameState;
+    if (s == null || s.phase == TurnPhase.gameOver) return false;
+    final seat = s.seatFor(s.currentTurn);
+    if (seat.kind == PlayerKind.ai) return false;
+    if (!isNetworkGame) return true;
+    return s.currentTurn == myColor || (isHost && seat.peerId == localPeerId);
+  }
+
+  bool get canRollDice {
+    final s = gameState;
+    if (s == null || isRollingDice || isAnimatingMove) return false;
+    return s.phase == TurnPhase.waitingForRoll && isMyTurn;
+  }
+
+  List<int> get selectableTokenIds {
+    final s = gameState;
+    if (s == null || isRollingDice || isAnimatingMove) return const [];
+    if (s.phase != TurnPhase.waitingForMove || s.lastDiceValue == null) {
+      return const [];
+    }
+    if (!isMyTurn) return const [];
+    return LudoEngine.legalTokenIds(s, s.currentTurn, s.lastDiceValue!);
+  }
+
+  Future<void> initialize() async {
+    playerName = await storage.loadPlayerName();
+    sound.enabled = await storage.loadSoundEnabled();
+    onlineServerUrl = await storage.loadServerUrl();
+    stats = await storage.loadStats();
+    savedOfflineGame = await storage.loadSavedOfflineGame();
+    await voice.init();
+    notifyListeners();
+  }
+
+  Future<void> updatePlayerName(String name) async {
+    playerName = name.trim().isEmpty ? 'Player' : name.trim();
+    await storage.savePlayerName(playerName);
+    notifyListeners();
+  }
+
+  Future<void> toggleSound() async {
+    sound.enabled = !sound.enabled;
+    await storage.saveSoundEnabled(sound.enabled);
+    if (sound.enabled) unawaited(sound.play(GameSound.tap));
+    notifyListeners();
+  }
+
+  Future<void> updateServerUrl(String url) async {
+    onlineServerUrl = url.trim().isEmpty
+        ? StorageService.defaultRelayUrl
+        : url.trim();
+    await storage.saveServerUrl(onlineServerUrl);
+    notifyListeners();
+  }
+
+  // ───────────────────────── OFFLINE MODE ─────────────────────────
+
+  void startOfflineGame({
+    required List<PlayerSeat> seats,
+    required LudoRules rules,
+  }) {
+    _resetSessionState();
+    mode = GameMode.offline;
+    isHost = true;
+    myColor = null;
+    gameState = LudoEngine.createNewGame(seats: seats, rules: rules);
+    savedOfflineGame = gameState;
+    unawaited(storage.saveOfflineGame(gameState));
+    unawaited(sound.play(GameSound.turnBell));
+    notifyListeners();
+    _scheduleAiIfNeeded();
+  }
+
+  void resumeOfflineGame() {
+    if (savedOfflineGame == null) return;
+    _resetSessionState();
+    mode = GameMode.offline;
+    isHost = true;
+    myColor = null;
+    gameState = savedOfflineGame;
+    notifyListeners();
+    _scheduleAiIfNeeded();
+  }
+
+  // ───────────────────────── LAN / HOTSPOT P2P ─────────────────────────
+
+  Future<bool> hostLanRoom() async {
+    _resetSessionState();
+    mode = GameMode.lanP2p;
+    isHost = true;
+    isConnecting = true;
+    errorMessage = null;
+    notifyListeners();
+
+    try {
+      final host = LanHostServer(hostId: localPeerId, hostName: playerName);
+      host.onLobbyChanged = (l) {
+        lobby = l;
+        for (final seat in l.seats) {
+          if (seat.peerId == localPeerId) myColor = seat.color;
+        }
+        notifyListeners();
+      };
+      host.onGameStateChanged = _applyRemoteGameState;
+      host.onChatMessage = _receiveChat;
+      host.onVoiceFrame = (peerId, data, level) {
+        unawaited(voice.playRemoteFrame(
+          peerId: peerId,
+          base64Adpcm: data,
+          level: level,
+        ));
+      };
+      await host.start();
+      _lanHost = host;
+      myColor = LudoColor.red;
+      isConnected = true;
+      isConnecting = false;
+      notifyListeners();
+      return true;
+    } catch (e) {
+      errorMessage = 'Could not start P2P host: $e';
+      isConnecting = false;
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<bool> joinLanRoom({
+    required String ipOrUri,
+    required int port,
+    String? roomCode,
+  }) async {
+    _resetSessionState();
+    mode = GameMode.lanP2p;
+    isHost = false;
+    isConnecting = true;
+    errorMessage = null;
+    notifyListeners();
+
+    try {
+      final client = _createBoundClient();
+      await client.joinLan(
+        hostIpOrUri: ipOrUri,
+        port: port,
+        playerName: playerName,
+        roomCode: roomCode,
+      );
+      _client = client;
+      isConnecting = false;
+      notifyListeners();
+      return true;
+    } catch (e) {
+      errorMessage = 'Could not connect to P2P room: $e';
+      isConnecting = false;
+      isConnected = false;
+      notifyListeners();
+      return false;
+    }
+  }
+
+  // ───────────────────────── ONLINE MULTIPLAYER ─────────────────────────
+
+  Future<bool> createOnlineRoom({String? customServerUrl}) async {
+    final url = (customServerUrl ?? onlineServerUrl).trim();
+    await updateServerUrl(url);
+    _resetSessionState();
+    mode = GameMode.online;
+    isHost = true;
+    isConnecting = true;
+    errorMessage = null;
+    notifyListeners();
+
+    try {
+      final client = _createBoundClient();
+      await client.createOnlineRoom(serverUrl: url, playerName: playerName);
+      _client = client;
+      isConnecting = false;
+      notifyListeners();
+      return true;
+    } catch (e) {
+      errorMessage =
+          'Could not reach Online relay server ($url). Check your internet, update Server URL, or use P2P Nearby!';
+      isConnecting = false;
+      isConnected = false;
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<bool> joinOnlineRoom({
+    required String code,
+    String? customServerUrl,
+  }) async {
+    final url = (customServerUrl ?? onlineServerUrl).trim();
+    await updateServerUrl(url);
+    _resetSessionState();
+    mode = GameMode.online;
+    isHost = false;
+    isConnecting = true;
+    errorMessage = null;
+    notifyListeners();
+
+    try {
+      final client = _createBoundClient();
+      await client.joinOnlineRoom(
+        serverUrl: url,
+        roomCode: code.trim().toUpperCase(),
+        playerName: playerName,
+      );
+      _client = client;
+      isConnecting = false;
+      notifyListeners();
+      return true;
+    } catch (e) {
+      errorMessage =
+          'Could not join room ${code.toUpperCase()}. Verify server URL & room code.';
+      isConnecting = false;
+      isConnected = false;
+      notifyListeners();
+      return false;
+    }
+  }
+
+  MultiplayerClient _createBoundClient() {
+    final client = MultiplayerClient(peerId: localPeerId);
+    client.onConnectionChanged = (connected) {
+      isConnected = connected;
+      notifyListeners();
+    };
+    client.onError = (msg) {
+      errorMessage = msg;
+      notifyListeners();
+    };
+    client.onLobbyChanged = (l) {
+      lobby = l;
+      isHost = l.hostId == client.peerId;
+      for (final seat in l.seats) {
+        if (seat.peerId == client.peerId) myColor = seat.color;
+      }
+      notifyListeners();
+    };
+    client.onGameStateChanged = _applyRemoteGameState;
+    client.onChatMessage = _receiveChat;
+    client.onVoiceFrame = (peerId, data, level) {
+      unawaited(voice.playRemoteFrame(
+        peerId: peerId,
+        base64Adpcm: data,
+        level: level,
+      ));
+    };
+    return client;
+  }
+
+  // ───────────────────────── LOBBY ACTIONS ─────────────────────────
+
+  void toggleBot(LudoColor color) {
+    if (_lanHost != null) {
+      _lanHost!.toggleBotAtSeat(color);
+    } else if (_client != null && isHost) {
+      _client!.toggleBot(color);
+    }
+  }
+
+  void updateLobbyRules(LudoRules rules) {
+    if (_lanHost != null) {
+      _lanHost!.updateRules(rules);
+    } else if (_client != null && isHost) {
+      _client!.sendRules(rules);
+    }
+  }
+
+  void setMyReady(bool ready) {
+    _client?.sendReady(ready);
+  }
+
+  void pickLobbyColor(LudoColor color) {
+    _client?.pickColor(color);
+  }
+
+  bool startNetworkGame() {
+    if (_lanHost != null) {
+      return _lanHost!.startGame();
+    }
+    if (_client != null && isHost) {
+      _client!.requestStartGame();
+      return true;
+    }
+    return false;
+  }
+
+  // ───────────────────────── GAMEPLAY ACTIONS ─────────────────────────
+
+  Future<void> rollDice({int? forcedValue}) async {
+    final s = gameState;
+    if (s == null || isRollingDice || isAnimatingMove) return;
+    if (s.phase != TurnPhase.waitingForRoll) return;
+    if (!isMyTurn) return;
+
+    await _playDiceTumbleAnimation();
+
+    if (mode == GameMode.offline) {
+      final (next, outcome) = LudoEngine.rollDice(s, forcedValue: forcedValue);
+      gameState = next;
+      rollingDiceValue = outcome.value;
+      unawaited(storage.saveOfflineGame(gameState));
+      if (outcome.forfeitedByTripleSix) {
+        unawaited(sound.play(GameSound.capture, volume: 0.55));
+      } else if (outcome.autoSkipped) {
+        unawaited(sound.play(GameSound.turnBell, volume: 0.45));
+      } else if (outcome.legalTokenIds.length == 1 &&
+          s.seatFor(s.currentTurn).kind == PlayerKind.human) {
+        // Convenient auto-move when only 1 legal move exists
+        notifyListeners();
+        await Future.delayed(const Duration(milliseconds: 280));
+        await moveToken(outcome.legalTokenIds.first);
+        return;
+      }
+      notifyListeners();
+      _scheduleAiIfNeeded();
+    } else if (_lanHost != null) {
+      _lanHost!.hostRollDice(actorPeerId: localPeerId, forcedValue: forcedValue);
+    } else if (_client != null) {
+      _client!.requestRoll();
+    }
+  }
+
+  Future<void> moveToken(int tokenId) async {
+    final s = gameState;
+    if (s == null || isRollingDice || isAnimatingMove) return;
+    if (s.phase != TurnPhase.waitingForMove) return;
+    if (!isMyTurn) return;
+
+    if (mode == GameMode.offline) {
+      final color = s.currentTurn;
+      final token = s.tokens[color]!.firstWhere((t) => t.id == tokenId);
+      final fromStep = token.step;
+      final dice = s.lastDiceValue!;
+      final toStep = token.isInYard ? 0 : fromStep + dice;
+
+      final (next, outcome) = LudoEngine.moveToken(s, tokenId);
+      await _animateMove(color, tokenId, fromStep, toStep);
+      gameState = next;
+      _playOutcomeSound(outcome);
+      unawaited(storage.saveOfflineGame(gameState));
+      _maybeRecordGameStats(next);
+      notifyListeners();
+      _scheduleAiIfNeeded();
+    } else if (_lanHost != null) {
+      _lanHost!.hostMoveToken(tokenId, actorPeerId: localPeerId);
+    } else if (_client != null) {
+      _client!.requestMove(tokenId);
+    }
+  }
+
+  Future<void> _applyRemoteGameState(LudoGameState incoming) async {
+    final prev = gameState;
+    if (prev != null &&
+        prev.lastDiceValue != incoming.lastDiceValue &&
+        incoming.lastDiceValue != null &&
+        incoming.phase == TurnPhase.waitingForMove) {
+      unawaited(sound.play(GameSound.diceRoll));
+      rollingDiceValue = incoming.lastDiceValue!;
+    } else if (prev != null && prev.version != incoming.version) {
+      // Detect moved token for subtle step sound
+      var moved = false;
+      for (final c in LudoColor.values) {
+        final prevList = prev.tokens[c] ?? const [];
+        final newList = incoming.tokens[c] ?? const [];
+        for (var i = 0; i < min(prevList.length, newList.length); i++) {
+          if (newList[i].step > prevList[i].step) {
+            moved = true;
+            if (newList[i].step == 56) {
+              unawaited(sound.play(GameSound.tokenHome));
+            } else if (prevList[i].isInYard) {
+              unawaited(sound.play(GameSound.tokenOut));
+            } else {
+              unawaited(sound.play(GameSound.tokenStep));
+            }
+            break;
+          }
+        }
+        if (moved) break;
+      }
+      if (incoming.phase == TurnPhase.gameOver && prev.phase != TurnPhase.gameOver) {
+        unawaited(sound.play(GameSound.victory));
+      }
+    }
+
+    gameState = incoming;
+    if (incoming.lastDiceValue != null) {
+      rollingDiceValue = incoming.lastDiceValue!;
+    }
+    _maybeRecordGameStats(incoming);
+    notifyListeners();
+    _scheduleAiIfNeeded();
+  }
+
+  Future<void> _playDiceTumbleAnimation() async {
+    isRollingDice = true;
+    unawaited(sound.play(GameSound.diceRoll));
+    notifyListeners();
+
+    final completer = Completer<void>();
+    var ticks = 0;
+    _diceAnimTimer?.cancel();
+    _diceAnimTimer = Timer.periodic(const Duration(milliseconds: 58), (t) {
+      ticks++;
+      rollingDiceValue = _rng.nextInt(6) + 1;
+      notifyListeners();
+      if (ticks >= 7) {
+        t.cancel();
+        isRollingDice = false;
+        if (!completer.isCompleted) completer.complete();
+      }
+    });
+    await completer.future;
+  }
+
+  Future<void> _animateMove(
+    LudoColor color,
+    int tokenId,
+    int fromStep,
+    int toStep,
+  ) async {
+    isAnimatingMove = true;
+    animatingColor = color;
+    animatingTokenId = tokenId;
+
+    if (fromStep == -1) {
+      animatingStep = 0;
+      unawaited(sound.play(GameSound.tokenOut));
+      notifyListeners();
+      await Future.delayed(const Duration(milliseconds: 180));
+    } else {
+      for (var step = fromStep + 1; step <= toStep; step++) {
+        animatingStep = step;
+        unawaited(sound.play(GameSound.tokenStep, volume: 0.65));
+        notifyListeners();
+        await Future.delayed(const Duration(milliseconds: 115));
+      }
+    }
+
+    isAnimatingMove = false;
+    animatingColor = null;
+    animatingTokenId = null;
+    animatingStep = null;
+  }
+
+  void _playOutcomeSound(MoveOutcome outcome) {
+    if (gameState?.phase == TurnPhase.gameOver) {
+      unawaited(sound.play(GameSound.victory));
+    } else if (outcome.reachedHome) {
+      unawaited(sound.play(GameSound.tokenHome));
+    } else if (outcome.isCapture) {
+      unawaited(sound.play(GameSound.capture));
+    } else if (outcome.landedOnSafe && !outcome.exitedYard) {
+      unawaited(sound.play(GameSound.safeStar));
+    }
+  }
+
+  void _scheduleAiIfNeeded() {
+    _aiTimer?.cancel();
+    final s = gameState;
+    if (s == null || s.phase == TurnPhase.gameOver) return;
+    if (isNetworkGame && !isHost) return;
+    final seat = s.seatFor(s.currentTurn);
+    if (seat.kind != PlayerKind.ai) return;
+
+    _aiTimer = Timer(const Duration(milliseconds: 620), () async {
+      final current = gameState;
+      if (current == null || current.phase == TurnPhase.gameOver) return;
+      final activeSeat = current.seatFor(current.currentTurn);
+      if (activeSeat.kind != PlayerKind.ai) return;
+
+      if (current.phase == TurnPhase.waitingForRoll) {
+        if (mode == GameMode.offline) {
+          await _playDiceTumbleAnimation();
+          final (next, outcome) = LudoEngine.rollDice(current);
+          gameState = next;
+          rollingDiceValue = outcome.value;
+          unawaited(storage.saveOfflineGame(gameState));
+          notifyListeners();
+          _scheduleAiIfNeeded();
+        } else if (_lanHost != null) {
+          _lanHost!.hostRollDice();
+        } else if (_client != null && isHost) {
+          _client!.requestRoll();
+        }
+      } else if (current.phase == TurnPhase.waitingForMove &&
+          current.lastDiceValue != null) {
+        final chosenId = LudoAi.chooseToken(
+          current,
+          current.currentTurn,
+          current.lastDiceValue!,
+          activeSeat.aiDifficulty,
+        );
+        if (mode == GameMode.offline) {
+          final token =
+              current.tokens[current.currentTurn]!.firstWhere((t) => t.id == chosenId);
+          final toStep = token.isInYard ? 0 : token.step + current.lastDiceValue!;
+          final (next, outcome) = LudoEngine.moveToken(current, chosenId);
+          await _animateMove(current.currentTurn, chosenId, token.step, toStep);
+          gameState = next;
+          _playOutcomeSound(outcome);
+          unawaited(storage.saveOfflineGame(gameState));
+          _maybeRecordGameStats(next);
+          notifyListeners();
+          _scheduleAiIfNeeded();
+        } else if (_lanHost != null) {
+          _lanHost!.hostMoveToken(chosenId);
+        } else if (_client != null && isHost) {
+          _client!.requestMove(chosenId);
+        }
+      }
+    });
+  }
+
+  void _maybeRecordGameStats(LudoGameState state) {
+    if (gameWinHandled || state.phase != TurnPhase.gameOver) return;
+    gameWinHandled = true;
+    final winner = state.winner;
+    final trackedColor = myColor ?? LudoColor.red;
+    final won = winner == trackedColor;
+    stats = stats.recordGame(
+      won: won,
+      captures: state.capturesFor(trackedColor),
+      sixes: state.sixesFor(trackedColor),
+    );
+    unawaited(storage.saveStats(stats));
+    if (mode == GameMode.offline) {
+      savedOfflineGame = null;
+      unawaited(storage.saveOfflineGame(null));
+    }
+  }
+
+  // ───────────────────────── CHAT & VOICE ─────────────────────────
+
+  void setChatOpen(bool open) {
+    chatOpen = open;
+    if (open) unreadChatCount = 0;
+    notifyListeners();
+  }
+
+  void sendChatMessage(String text, {bool isEmote = false}) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+
+    final senderColor = myColor ??
+        (gameState?.currentTurn ?? LudoColor.red);
+    final senderName = mode == GameMode.offline
+        ? (gameState?.seatFor(senderColor).name ?? playerName)
+        : playerName;
+
+    final msg = ChatMessage(
+      id: 'm_${DateTime.now().microsecondsSinceEpoch}',
+      senderId: localPeerId,
+      senderName: senderName,
+      senderColor: senderColor,
+      text: trimmed,
+      isEmote: isEmote,
+      timestamp: DateTime.now(),
+    );
+
+    if (_lanHost != null) {
+      _lanHost!.sendHostChat(msg);
+    } else if (_client != null) {
+      _client!.sendChat(msg);
+    } else {
+      _receiveChat(msg);
+    }
+  }
+
+  void _receiveChat(ChatMessage msg) {
+    chatMessages.add(msg);
+    if (chatMessages.length > 100) {
+      chatMessages.removeAt(0);
+    }
+    if (!chatOpen && !msg.isSystem) {
+      unreadChatCount++;
+    }
+    if (!msg.isSystem) {
+      unawaited(sound.play(GameSound.chatPop, volume: 0.5));
+    }
+    if (msg.senderColor != null && !msg.isSystem) {
+      final c = msg.senderColor!;
+      activeBubbles[c] = msg;
+      _bubbleTimers[c]?.cancel();
+      _bubbleTimers[c] = Timer(const Duration(milliseconds: 3600), () {
+        if (activeBubbles[c]?.id == msg.id) {
+          activeBubbles.remove(c);
+          notifyListeners();
+        }
+      });
+    }
+    notifyListeners();
+  }
+
+  void _handleOutgoingVoice(String base64Adpcm, double level) {
+    if (_lanHost != null) {
+      _lanHost!.relayHostVoice(base64Adpcm, level);
+    } else if (_client != null) {
+      _client!.sendVoice(base64Adpcm, level);
+    }
+  }
+
+  bool isColorSpeaking(LudoColor color) {
+    final s = gameState;
+    if (s == null) return false;
+    final seat = s.seatFor(color);
+    if (seat.peerId == null) return false;
+    if (seat.peerId == localPeerId || seat.peerId == _client?.peerId) {
+      return voice.isTransmitting;
+    }
+    return voice.isPeerSpeaking(seat.peerId!);
+  }
+
+  Future<void> leaveSession() async {
+    _aiTimer?.cancel();
+    _diceAnimTimer?.cancel();
+    await voice.stopSession();
+    await _lanHost?.stop();
+    _lanHost = null;
+    await _client?.disconnect();
+    _client = null;
+    _resetSessionState();
+    notifyListeners();
+  }
+
+  void _resetSessionState() {
+    _aiTimer?.cancel();
+    _diceAnimTimer?.cancel();
+    for (final t in _bubbleTimers.values) {
+      t.cancel();
+    }
+    _bubbleTimers.clear();
+    activeBubbles.clear();
+    chatMessages.clear();
+    unreadChatCount = 0;
+    lobby = null;
+    gameState = null;
+    errorMessage = null;
+    isRollingDice = false;
+    isAnimatingMove = false;
+    animatingColor = null;
+    animatingTokenId = null;
+    animatingStep = null;
+    gameWinHandled = false;
+    isConnected = false;
+    isConnecting = false;
+  }
+
+  @override
+  void dispose() {
+    _aiTimer?.cancel();
+    _diceAnimTimer?.cancel();
+    for (final t in _bubbleTimers.values) {
+      t.cancel();
+    }
+    voice.dispose();
+    sound.dispose();
+    _lanHost?.stop();
+    _client?.disconnect();
+    super.dispose();
+  }
+}

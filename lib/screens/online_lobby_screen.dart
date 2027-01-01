@@ -1,0 +1,365 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../models/ludo_types.dart';
+import '../services/session_controller.dart';
+import '../theme/app_theme.dart';
+import 'game_screen.dart';
+
+class OnlineLobbyScreen extends StatefulWidget {
+  final SessionController session;
+
+  const OnlineLobbyScreen({super.key, required this.session});
+
+  @override
+  State<OnlineLobbyScreen> createState() => _OnlineLobbyScreenState();
+}
+
+class _OnlineLobbyScreenState extends State<OnlineLobbyScreen> {
+  late final TextEditingController _serverCtrl;
+  final TextEditingController _codeCtrl = TextEditingController();
+  bool _showServerConfig = false;
+  bool _navigatedToGame = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _serverCtrl = TextEditingController(text: widget.session.onlineServerUrl);
+    widget.session.addListener(_onSessionChange);
+  }
+
+  @override
+  void dispose() {
+    widget.session.removeListener(_onSessionChange);
+    _serverCtrl.dispose();
+    _codeCtrl.dispose();
+    super.dispose();
+  }
+
+  void _onSessionChange() {
+    if (!mounted || _navigatedToGame) return;
+    if (widget.session.gameState != null) {
+      _navigatedToGame = true;
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute<void>(
+          builder: (_) => GameScreen(session: widget.session),
+        ),
+      );
+    }
+  }
+
+  Future<void> _createRoom() async {
+    await widget.session.createOnlineRoom(
+      customServerUrl: _serverCtrl.text.trim(),
+    );
+  }
+
+  Future<void> _joinRoom() async {
+    final code = _codeCtrl.text.trim().toUpperCase();
+    if (code.length < 4) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter a valid room code.')),
+      );
+      return;
+    }
+    await widget.session.joinOnlineRoom(
+      code: code,
+      customServerUrl: _serverCtrl.text.trim(),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.session,
+      builder: (context, _) {
+        final lobby = widget.session.lobby;
+        final isInLobby = lobby != null && widget.session.mode == GameMode.online;
+
+        return PopScope(
+          onPopInvokedWithResult: (didPop, _) {
+            if (didPop && !_navigatedToGame) {
+              widget.session.leaveSession();
+            }
+          },
+          child: Scaffold(
+            appBar: AppBar(
+              title: const Text('Play Online'),
+              actions: [
+                IconButton(
+                  tooltip: 'Relay Server URL',
+                  onPressed: () =>
+                      setState(() => _showServerConfig = !_showServerConfig),
+                  icon: const Icon(Icons.dns_rounded, color: AppTheme.brass),
+                ),
+              ],
+            ),
+            body: ListView(
+              padding: const EdgeInsets.fromLTRB(18, 10, 18, 28),
+              children: [
+                if (_showServerConfig) ...[
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    margin: const EdgeInsets.only(bottom: 14),
+                    decoration: BoxDecoration(
+                      color: AppTheme.surface,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: AppTheme.borderSubtle),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'WebSocket Relay Server',
+                          style: TextStyle(
+                            color: AppTheme.brass,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: _serverCtrl,
+                          decoration: const InputDecoration(
+                            hintText: 'wss://your-relay.onrender.com',
+                            isDense: true,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        const Text(
+                          'Deploy the included server/ folder for free on Render, Railway, or Docker for instant internet play + voice relay.',
+                          style: TextStyle(
+                            color: AppTheme.textSecondary,
+                            fontSize: 11.5,
+                            height: 1.35,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                if (!isInLobby) ...[
+                  Container(
+                    padding: const EdgeInsets.all(18),
+                    decoration: BoxDecoration(
+                      color: AppTheme.surface,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: AppTheme.borderSubtle),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const Text(
+                          'Create Private Room',
+                          style: TextStyle(
+                            color: AppTheme.textPrimary,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        const Text(
+                          'Generate a room code to invite friends from anywhere with live voice & text chat.',
+                          style: TextStyle(
+                            color: AppTheme.textSecondary,
+                            fontSize: 13,
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        ElevatedButton.icon(
+                          onPressed:
+                              widget.session.isConnecting ? null : _createRoom,
+                          icon: const Icon(Icons.add_circle_outline_rounded),
+                          label: Text(widget.session.isConnecting
+                              ? 'Connecting...'
+                              : 'Create Online Room'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.all(18),
+                    decoration: BoxDecoration(
+                      color: AppTheme.surface,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: AppTheme.borderSubtle),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const Text(
+                          'Join with Room Code',
+                          style: TextStyle(
+                            color: AppTheme.textPrimary,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: _codeCtrl,
+                          textCapitalization: TextCapitalization.characters,
+                          maxLength: 8,
+                          decoration: const InputDecoration(
+                            hintText: 'e.g. K7P9M2',
+                            counterText: '',
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        OutlinedButton.icon(
+                          onPressed:
+                              widget.session.isConnecting ? null : _joinRoom,
+                          icon: const Icon(Icons.login_rounded),
+                          label: const Text('Join Room'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ] else ...[
+                  Container(
+                    padding: const EdgeInsets.all(18),
+                    decoration: BoxDecoration(
+                      color: AppTheme.surface,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: AppTheme.brass.withValues(alpha: 0.45)),
+                    ),
+                    child: Column(
+                      children: [
+                        const Text(
+                          'ROOM CODE',
+                          style: TextStyle(
+                            color: AppTheme.textSecondary,
+                            fontSize: 11,
+                            letterSpacing: 1.4,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          lobby.roomCode,
+                          style: const TextStyle(
+                            color: AppTheme.brass,
+                            fontSize: 30,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 3.5,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            Clipboard.setData(
+                              ClipboardData(text: lobby.roomCode),
+                            );
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('Room code copied!')),
+                            );
+                          },
+                          icon: const Icon(Icons.copy_rounded, size: 17),
+                          label: const Text('Copy Code'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  ...lobby.seats.map((seat) {
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 11),
+                      decoration: BoxDecoration(
+                        color: AppTheme.surface,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: seat.isActive
+                              ? seat.color.primary.withValues(alpha: 0.55)
+                              : AppTheme.borderSubtle,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          CircleAvatar(
+                            radius: 13,
+                            backgroundColor: seat.isActive
+                                ? seat.color.primary
+                                : seat.color.primary.withValues(alpha: 0.25),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              seat.name,
+                              style: TextStyle(
+                                color: seat.isActive
+                                    ? AppTheme.textPrimary
+                                    : AppTheme.textSecondary,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          if (widget.session.isHost &&
+                              seat.kind != PlayerKind.human)
+                            TextButton(
+                              onPressed: () =>
+                                  widget.session.toggleBot(seat.color),
+                              child: Text(
+                                seat.kind == PlayerKind.ai
+                                    ? 'Remove Bot'
+                                    : '+ Bot',
+                                style: const TextStyle(color: AppTheme.brass),
+                              ),
+                            )
+                          else if (seat.isActive)
+                            Icon(
+                              seat.isReady
+                                  ? Icons.check_circle_rounded
+                                  : Icons.hourglass_bottom_rounded,
+                              color: seat.isReady
+                                  ? AppTheme.success
+                                  : AppTheme.textSecondary,
+                              size: 20,
+                            ),
+                        ],
+                      ),
+                    );
+                  }),
+                  const SizedBox(height: 16),
+                  if (widget.session.isHost)
+                    ElevatedButton.icon(
+                      onPressed: lobby.seats.where((s) => s.isActive).length >= 2
+                          ? () => widget.session.startNetworkGame()
+                          : null,
+                      icon: const Icon(Icons.play_arrow_rounded),
+                      label: const Text('Start Online Match'),
+                    )
+                  else
+                    const Center(
+                      child: Text(
+                        'Waiting for host to start...',
+                        style: TextStyle(color: AppTheme.textSecondary),
+                      ),
+                    ),
+                ],
+                if (widget.session.errorMessage != null) ...[
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppTheme.danger.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: AppTheme.danger.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Text(
+                      widget.session.errorMessage!,
+                      style: const TextStyle(color: AppTheme.ivory, fontSize: 13),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
