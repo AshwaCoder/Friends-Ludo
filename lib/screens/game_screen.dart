@@ -6,6 +6,7 @@ import '../theme/app_theme.dart';
 import '../widgets/chat_drawer.dart';
 import '../widgets/confetti_overlay.dart';
 import '../widgets/dice_widget.dart';
+import '../widgets/emoji_pop_overlay.dart';
 import '../widgets/ludo_board.dart';
 import '../widgets/player_panel.dart';
 import '../widgets/voice_bar.dart';
@@ -332,6 +333,11 @@ class GameScreen extends StatelessWidget {
                       ),
                     ),
                   ),
+                ),
+                // Floating excitement (6) & sad (captured) emoji bursts
+                EmojiPopOverlay(
+                  pops: session.emojiPops,
+                  bottomLeftColor: bottomLeftColor,
                 ),
                 // Victory Overlay
                 if (isGameOver) ...[
