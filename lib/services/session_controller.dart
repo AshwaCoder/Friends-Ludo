@@ -6,6 +6,7 @@ import '../audio/voice_service.dart';
 import '../game/ludo_ai.dart';
 import '../game/ludo_engine.dart';
 import '../models/chat_message.dart';
+import '../models/emoji_pop.dart';
 import '../models/ludo_types.dart';
 import '../models/net_messages.dart';
 import '../models/player_stats.dart';
@@ -54,6 +55,10 @@ class SessionController extends ChangeNotifier {
   int? animatingFromStep;
   double animatingProgress = 0.0;
   bool gameWinHandled = false;
+
+  // Floating emoji reaction bursts (excitement on 6, sad on capture)
+  final List<EmojiPopEvent> emojiPops = [];
+  final Map<String, Timer> _emojiTimers = {};
 
   // Chat & floating speech bubbles
   final List<ChatMessage> chatMessages = [];
@@ -539,8 +544,12 @@ class SessionController extends ChangeNotifier {
       lastDiceByColor[outcome.color] = outcome.value;
       _persistOfflineGame(gameState);
       if (outcome.forfeitedByTripleSix) {
+        _triggerEmojiPop(outcome.color, '😱', tag: 'TRIPLE 6!', isSad: true);
         unawaited(sound.play(GameSound.capture, volume: 0.55));
-      } else if (outcome.autoSkipped) {
+      } else if (outcome.value == 6) {
+        _triggerSixEmoji(outcome.color);
+      }
+      if (outcome.autoSkipped && !outcome.forfeitedByTripleSix) {
         unawaited(sound.play(GameSound.turnBell, volume: 0.45));
       } else if (outcome.legalTokenIds.length == 1 &&
           s.seatFor(s.currentTurn).kind == PlayerKind.human) {
@@ -578,6 +587,11 @@ class SessionController extends ChangeNotifier {
       await _animateMove(color, tokenId, fromStep, toStep);
       gameState = next;
       _playOutcomeSound(outcome);
+      if (outcome.isCapture) {
+        for (final cap in outcome.capturedTokens) {
+          _triggerCaptureEmoji(cap.color);
+        }
+      }
       _persistOfflineGame(gameState);
       _maybeRecordGameStats(next);
       notifyListeners();
@@ -603,13 +617,16 @@ class SessionController extends ChangeNotifier {
         incoming.phase == TurnPhase.waitingForMove) {
       unawaited(sound.play(GameSound.diceRoll));
       rollingDiceValue = incoming.lastDiceValue!;
+      if (incoming.lastDiceValue == 6) {
+        _triggerSixEmoji(incoming.currentTurn);
+      }
     } else if (prev != null && prev.version != incoming.version) {
       // Detect which token moved and animate it cell-by-cell on the previous board!
       LudoColor? movedColor;
       int? movedTokenId;
       int? fromStep;
       int? toStep;
-      var capturedAny = false;
+      final capturedColors = <LudoColor>{};
 
       for (final c in LudoColor.values) {
         final prevList = prev.tokens[c] ?? const <LudoToken>[];
@@ -621,7 +638,7 @@ class SessionController extends ChangeNotifier {
             fromStep = prevList[i].step;
             toStep = newList[i].step;
           } else if (newList[i].step == -1 && prevList[i].step >= 0) {
-            capturedAny = true;
+            capturedColors.add(c);
           }
         }
       }
@@ -631,17 +648,25 @@ class SessionController extends ChangeNotifier {
           fromStep != null &&
           toStep != null) {
         await _animateMove(movedColor, movedTokenId, fromStep, toStep);
+        for (final capColor in capturedColors) {
+          _triggerCaptureEmoji(capColor);
+        }
         if (incoming.phase == TurnPhase.gameOver &&
             prev.phase != TurnPhase.gameOver) {
           unawaited(sound.play(GameSound.victory));
         } else if (toStep == 56) {
           unawaited(sound.play(GameSound.tokenHome));
-        } else if (capturedAny) {
+        } else if (capturedColors.isNotEmpty) {
           unawaited(sound.play(GameSound.capture));
         }
       } else if (incoming.phase == TurnPhase.gameOver &&
           prev.phase != TurnPhase.gameOver) {
         unawaited(sound.play(GameSound.victory));
+      } else if (incoming.lastDiceValue == 6 &&
+          prev.turnNumber != incoming.turnNumber &&
+          prev.consecutiveSixes >= 2) {
+        // Triple-6 forfeit detected remotely
+        _triggerEmojiPop(prev.currentTurn, '😱', tag: 'TRIPLE 6!', isSad: true);
       }
     }
 
@@ -760,6 +785,11 @@ class SessionController extends ChangeNotifier {
           rollingDiceValue = outcome.value;
           lastDiceByColor[outcome.color] = outcome.value;
           _persistOfflineGame(gameState);
+          if (outcome.forfeitedByTripleSix) {
+            _triggerEmojiPop(outcome.color, '😱', tag: 'TRIPLE 6!', isSad: true);
+          } else if (outcome.value == 6) {
+            _triggerSixEmoji(outcome.color);
+          }
           notifyListeners();
           _scheduleAiIfNeeded();
         } else if (_onlineSession != null && isHost) {
@@ -785,6 +815,11 @@ class SessionController extends ChangeNotifier {
           await _animateMove(current.currentTurn, chosenId, token.step, toStep);
           gameState = next;
           _playOutcomeSound(outcome);
+          if (outcome.isCapture) {
+            for (final cap in outcome.capturedTokens) {
+              _triggerCaptureEmoji(cap.color);
+            }
+          }
           _persistOfflineGame(gameState);
           _maybeRecordGameStats(next);
           notifyListeners();
@@ -798,6 +833,57 @@ class SessionController extends ChangeNotifier {
         }
       }
     });
+  }
+
+  void _triggerSixEmoji(LudoColor color) {
+    _triggerEmojiPop(
+      color,
+      EmojiPopEvent.randomSixEmoji(_rng),
+      tag: 'SIX!',
+      isSad: false,
+    );
+  }
+
+  void _triggerCaptureEmoji(LudoColor victimColor) {
+    _triggerEmojiPop(
+      victimColor,
+      EmojiPopEvent.randomSadEmoji(_rng),
+      tag: 'CAPTURED!',
+      isSad: true,
+    );
+  }
+
+  void _triggerEmojiPop(
+    LudoColor color,
+    String emoji, {
+    String? tag,
+    required bool isSad,
+  }) {
+    final id = 'ep_${color.name}_${DateTime.now().microsecondsSinceEpoch}';
+    final pop = EmojiPopEvent(
+      id: id,
+      color: color,
+      emoji: emoji,
+      tag: tag,
+      isSad: isSad,
+      createdAt: DateTime.now(),
+    );
+    // Replace any existing pop on the same corner so emojis stay crisp & readable
+    final staleIds = emojiPops
+        .where((e) => e.color == color)
+        .map((e) => e.id)
+        .toList();
+    for (final sid in staleIds) {
+      _emojiTimers.remove(sid)?.cancel();
+      emojiPops.removeWhere((e) => e.id == sid);
+    }
+    emojiPops.add(pop);
+    _emojiTimers[id] = Timer(const Duration(milliseconds: 1700), () {
+      emojiPops.removeWhere((e) => e.id == id);
+      _emojiTimers.remove(id);
+      notifyListeners();
+    });
+    notifyListeners();
   }
 
   void _maybeRecordGameStats(LudoGameState state) {
@@ -934,6 +1020,11 @@ class SessionController extends ChangeNotifier {
     }
     _bubbleTimers.clear();
     activeBubbles.clear();
+    for (final t in _emojiTimers.values) {
+      t.cancel();
+    }
+    _emojiTimers.clear();
+    emojiPops.clear();
     chatMessages.clear();
     unreadChatCount = 0;
     lobby = null;
@@ -960,6 +1051,9 @@ class SessionController extends ChangeNotifier {
     _aiTimer?.cancel();
     _diceAnimTimer?.cancel();
     for (final t in _bubbleTimers.values) {
+      t.cancel();
+    }
+    for (final t in _emojiTimers.values) {
       t.cancel();
     }
     voice.dispose();
