@@ -44,8 +44,8 @@ class PlayerPanel extends StatelessWidget {
             ),
           ),
         Container(
-          width: 32,
-          height: 32,
+          width: 28,
+          height: 28,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
             gradient: LinearGradient(
@@ -63,13 +63,13 @@ class PlayerPanel extends StatelessWidget {
           ),
           alignment: Alignment.center,
           child: seat.kind == PlayerKind.ai
-              ? const Icon(Icons.smart_toy_rounded, size: 16, color: Colors.white)
+              ? const Icon(Icons.smart_toy_rounded, size: 15, color: Colors.white)
               : Text(
                   seat.name.isNotEmpty ? seat.name[0].toUpperCase() : '?',
                   style: const TextStyle(
                     color: Colors.white,
                     fontWeight: FontWeight.w800,
-                    fontSize: 13,
+                    fontSize: 12.5,
                   ),
                 ),
         ),
@@ -78,8 +78,8 @@ class PlayerPanel extends StatelessWidget {
             right: 0,
             bottom: 0,
             child: Container(
-              width: 11,
-              height: 11,
+              width: 10,
+              height: 10,
               decoration: BoxDecoration(
                 color: AppTheme.danger,
                 shape: BoxShape.circle,
@@ -95,40 +95,15 @@ class PlayerPanel extends StatelessWidget {
       crossAxisAlignment:
           alignRight ? CrossAxisAlignment.end : CrossAxisAlignment.start,
       children: [
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Flexible(
-              child: Text(
-                seat.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: AppTheme.textPrimary,
-                  fontSize: 12.5,
-                  fontWeight: isCurrentTurn ? FontWeight.w800 : FontWeight.w600,
-                ),
-              ),
-            ),
-            if (isLocalPlayer) ...[
-              const SizedBox(width: 4),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                decoration: BoxDecoration(
-                  color: AppTheme.brass.withValues(alpha: 0.25),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: const Text(
-                  'YOU',
-                  style: TextStyle(
-                    color: AppTheme.brass,
-                    fontSize: 8.5,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ),
-            ],
-          ],
+        Text(
+          seat.name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: AppTheme.textPrimary,
+            fontSize: 12.5,
+            fontWeight: isCurrentTurn ? FontWeight.w800 : FontWeight.w600,
+          ),
         ),
         const SizedBox(height: 2),
         Row(
@@ -137,9 +112,9 @@ class PlayerPanel extends StatelessWidget {
             ...List.generate(4, (i) {
               final done = i < finishedCount;
               return Container(
-                width: 7,
-                height: 7,
-                margin: const EdgeInsets.only(right: 3),
+                width: 6.5,
+                height: 6.5,
+                margin: const EdgeInsets.only(right: 2.5),
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: done ? badgeColor : AppTheme.borderSubtle,
@@ -150,6 +125,29 @@ class PlayerPanel extends StatelessWidget {
                 ),
               );
             }),
+            if (isLocalPlayer) ...[
+              const SizedBox(width: 2),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 0.5),
+                decoration: BoxDecoration(
+                  color: AppTheme.brass.withValues(alpha: 0.25),
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(
+                    color: AppTheme.brass.withValues(alpha: 0.5),
+                    width: 0.6,
+                  ),
+                ),
+                child: const Text(
+                  'YOU',
+                  style: TextStyle(
+                    color: AppTheme.brass,
+                    fontSize: 8,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.3,
+                  ),
+                ),
+              ),
+            ],
             if (isSpeaking) ...[
               const SizedBox(width: 2),
               const Icon(Icons.graphic_eq_rounded,
@@ -194,10 +192,10 @@ class PlayerPanel extends StatelessWidget {
           ),
         AnimatedContainer(
           duration: const Duration(milliseconds: 220),
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
           decoration: BoxDecoration(
             color: isCurrentTurn ? AppTheme.surfaceElevated : AppTheme.surface,
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(13),
             border: Border.all(
               color: isSpeaking
                   ? AppTheme.success
@@ -216,8 +214,8 @@ class PlayerPanel extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: alignRight
-                ? [Flexible(child: info), const SizedBox(width: 8), avatar]
-                : [avatar, const SizedBox(width: 8), Flexible(child: info)],
+                ? [Flexible(child: info), const SizedBox(width: 6), avatar]
+                : [avatar, const SizedBox(width: 6), Flexible(child: info)],
           ),
         ),
       ],

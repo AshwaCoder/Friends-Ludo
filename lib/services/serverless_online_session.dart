@@ -416,16 +416,26 @@ class ServerlessOnlineSession {
     final currentIdx = currentLobby.seats.indexWhere((s) => s.peerId == from);
     final targetIdx = currentLobby.seats.indexWhere((s) => s.color == desired);
     if (currentIdx < 0 || targetIdx < 0 || currentIdx == targetIdx) return;
-    if (currentLobby.seats[targetIdx].isActive) return;
+
+    final targetSeat = currentLobby.seats[targetIdx];
+    if (targetSeat.kind == PlayerKind.human) return;
 
     final updated = List<PlayerSeat>.from(currentLobby.seats);
     final moving = updated[currentIdx];
+    final oldColor = moving.color;
     updated[targetIdx] = moving.copyWith(color: desired);
-    updated[currentIdx] = PlayerSeat(
-      color: moving.color,
-      name: '${moving.color.label} Slot',
-      kind: PlayerKind.empty,
-    );
+    if (targetSeat.kind == PlayerKind.ai) {
+      updated[currentIdx] = targetSeat.copyWith(
+        color: oldColor,
+        name: '${oldColor.label} Bot',
+      );
+    } else {
+      updated[currentIdx] = PlayerSeat(
+        color: oldColor,
+        name: '${oldColor.label} Slot',
+        kind: PlayerKind.empty,
+      );
+    }
     _peerColors[from] = desired;
     lobby = currentLobby.copyWith(seats: updated);
     _broadcastLobby();

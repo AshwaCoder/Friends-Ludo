@@ -11,6 +11,7 @@ class StorageService {
   static const String _keyStats = 'player_stats';
   static const String _keyTokenShape = 'token_shape';
   static const String _keyUseCustomServer = 'online_use_custom_server';
+  static const String _keyPreferredColor = 'preferred_color';
 
   static const String defaultRelayUrl = 'wss://your-relay.onrender.com';
 
@@ -105,5 +106,17 @@ class StorageService {
   Future<void> saveUseCustomServer(bool useCustom) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyUseCustomServer, useCustom);
+  }
+
+  Future<LudoColor> loadPreferredColor() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_keyPreferredColor);
+    if (raw == null || raw.isEmpty) return LudoColor.blue;
+    return LudoColor.fromName(raw);
+  }
+
+  Future<void> savePreferredColor(LudoColor color) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyPreferredColor, color.name);
   }
 }

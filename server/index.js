@@ -394,6 +394,42 @@ wss.on('connection', (ws) => {
       return;
     }
 
+    if (type === 'pick_color' && !boundRoom.lobby.started) {
+      const desired = String(payload.color || '').toLowerCase();
+      const currentIdx = boundRoom.lobby.seats.findIndex((s) => s.peerId === boundPeerId);
+      const targetIdx = boundRoom.lobby.seats.findIndex((s) => s.color === desired);
+      if (currentIdx >= 0 && targetIdx >= 0 && currentIdx !== targetIdx) {
+        const targetSeat = boundRoom.lobby.seats[targetIdx];
+        if (targetSeat.kind !== 'human') {
+          const moving = boundRoom.lobby.seats[currentIdx];
+          const oldColor = moving.color;
+          boundRoom.lobby.seats[targetIdx] = { ...moving, color: desired };
+          if (targetSeat.kind === 'ai') {
+            const label = oldColor[0].toUpperCase() + oldColor.slice(1);
+            boundRoom.lobby.seats[currentIdx] = {
+              ...targetSeat,
+              color: oldColor,
+              name: `${label} Bot`,
+            };
+          } else {
+            const label = oldColor[0].toUpperCase() + oldColor.slice(1);
+            boundRoom.lobby.seats[currentIdx] = {
+              color: oldColor,
+              name: `${label} Slot`,
+              kind: 'empty',
+              aiDifficulty: 'medium',
+              peerId: null,
+              isReady: false,
+              isConnected: true,
+            };
+          }
+          boundRoom.peerColors.set(boundPeerId, desired);
+          broadcast(boundRoom, { type: 'lobby', roomCode: boundRoom.code, payload: { lobby: boundRoom.lobby } });
+        }
+      }
+      return;
+    }
+
     if (type === 'update_rules' && boundPeerId === boundRoom.hostId && !boundRoom.lobby.started) {
       boundRoom.lobby.rules = { ...defaultRules(), ...(payload.rules || {}) };
       broadcast(boundRoom, { type: 'lobby', roomCode: boundRoom.code, payload: { lobby: boundRoom.lobby } });

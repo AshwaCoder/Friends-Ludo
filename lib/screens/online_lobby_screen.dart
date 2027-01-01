@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import '../models/ludo_types.dart';
 import '../services/session_controller.dart';
 import '../theme/app_theme.dart';
+import '../widgets/lobby_color_picker.dart';
 import 'game_screen.dart';
 
 class OnlineLobbyScreen extends StatefulWidget {
@@ -361,7 +362,30 @@ class _OnlineLobbyScreenState extends State<OnlineLobbyScreen> {
                     ),
                   ),
                   const SizedBox(height: 16),
+                  LobbyColorPicker(
+                    seats: lobby.seats,
+                    myColor: widget.session.myColor,
+                    localPeerId: widget.session.localPeerId,
+                    playerName: widget.session.playerName,
+                    onPickColor: widget.session.pickLobbyColor,
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Players at Table',
+                    style: TextStyle(
+                      color: AppTheme.brass,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
                   ...lobby.seats.map((seat) {
+                    final isMe = seat.peerId == widget.session.localPeerId ||
+                        (widget.session.myColor == seat.color &&
+                            seat.kind == PlayerKind.human);
+                    final isHostSeat = seat.peerId != null &&
+                        seat.peerId == lobby.hostId;
+                    final isBotSeat = seat.kind == PlayerKind.ai;
                     return Container(
                       margin: const EdgeInsets.only(bottom: 8),
                       padding: const EdgeInsets.symmetric(
@@ -370,9 +394,12 @@ class _OnlineLobbyScreenState extends State<OnlineLobbyScreen> {
                         color: AppTheme.surface,
                         borderRadius: BorderRadius.circular(14),
                         border: Border.all(
-                          color: seat.isActive
-                              ? seat.color.primary.withValues(alpha: 0.55)
-                              : AppTheme.borderSubtle,
+                          color: isMe
+                              ? AppTheme.brass
+                              : (seat.isActive
+                                  ? seat.color.primary.withValues(alpha: 0.55)
+                                  : AppTheme.borderSubtle),
+                          width: isMe ? 1.8 : 1.0,
                         ),
                       ),
                       child: Row(
@@ -382,22 +409,69 @@ class _OnlineLobbyScreenState extends State<OnlineLobbyScreen> {
                             backgroundColor: seat.isActive
                                 ? seat.color.primary
                                 : seat.color.primary.withValues(alpha: 0.25),
+                            child: isBotSeat
+                                ? const Icon(Icons.smart_toy_rounded,
+                                    size: 14, color: Colors.white)
+                                : null,
                           ),
                           const SizedBox(width: 12),
                           Expanded(
-                            child: Text(
-                              seat.name,
-                              style: TextStyle(
-                                color: seat.isActive
-                                    ? AppTheme.textPrimary
-                                    : AppTheme.textSecondary,
-                                fontWeight: FontWeight.w700,
-                              ),
+                            child: Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    seat.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: seat.isActive
+                                          ? AppTheme.textPrimary
+                                          : AppTheme.textSecondary,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                                if (isMe)
+                                  const LobbySeatBadge(
+                                    label: 'YOU',
+                                    color: AppTheme.brass,
+                                  ),
+                                if (isHostSeat)
+                                  const LobbySeatBadge(
+                                    label: 'HOST',
+                                    color: AppTheme.greenPrimary,
+                                  ),
+                                if (isBotSeat)
+                                  const LobbySeatBadge(
+                                    label: 'BOT',
+                                    color: AppTheme.textSecondary,
+                                  ),
+                              ],
                             ),
                           ),
+                          if (seat.kind != PlayerKind.human && !isMe) ...[
+                            TextButton(
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 8),
+                              ),
+                              onPressed: () =>
+                                  widget.session.pickLobbyColor(seat.color),
+                              child: const Text(
+                                'Pick',
+                                style: TextStyle(color: AppTheme.ivory),
+                              ),
+                            ),
+                          ],
                           if (widget.session.isHost &&
                               seat.kind != PlayerKind.human)
                             TextButton(
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 8),
+                              ),
                               onPressed: () =>
                                   widget.session.toggleBot(seat.color),
                               child: Text(

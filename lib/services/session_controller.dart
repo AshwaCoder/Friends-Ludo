@@ -25,6 +25,7 @@ class SessionController extends ChangeNotifier {
   String onlineServerUrl = StorageService.defaultRelayUrl;
   bool onlineUseCustomServer = false;
   TokenShape tokenShape = TokenShape.pawn;
+  LudoColor preferredColor = LudoColor.blue;
   PlayerStats stats = const PlayerStats();
   LudoGameState? savedOfflineGame;
 
@@ -79,17 +80,43 @@ class SessionController extends ChangeNotifier {
 
   bool get isNetworkGame => mode != GameMode.offline;
 
-  /// Color placed at the bottom-left corner of the board (always the local user).
-  LudoColor get perspectiveColor {
-    if (myColor != null) return myColor!;
-    final s = gameState;
-    if (s != null) {
-      for (final seat in s.activeSeats) {
+  /// Resolves the exact seat belonging to the local user across Offline, P2P, and Online.
+  LudoColor? resolveLocalUserColor(LudoGameState? state) {
+    if (myColor != null) {
+      if (state == null || state.seatFor(myColor!).isActive) {
+        return myColor;
+      }
+    }
+    if (state != null) {
+      // 1. Exact peerId match (reliable across Offline saves, P2P, and Online)
+      for (final seat in state.activeSeats) {
+        if (seat.peerId != null &&
+            (seat.peerId == localPeerId || seat.peerId == _client?.peerId)) {
+          return seat.color;
+        }
+      }
+      // 2. Name match fallback (handles legacy saved offline games!)
+      final targetName = playerName.trim().toLowerCase();
+      if (targetName.isNotEmpty) {
+        for (final seat in state.activeSeats) {
+          if (seat.kind == PlayerKind.human &&
+              seat.name.trim().toLowerCase() == targetName) {
+            return seat.color;
+          }
+        }
+      }
+      // 3. First active human seat fallback
+      for (final seat in state.activeSeats) {
         if (seat.kind == PlayerKind.human) return seat.color;
       }
-      if (s.activeSeats.isNotEmpty) return s.activeSeats.first.color;
+      if (state.activeSeats.isNotEmpty) return state.activeSeats.first.color;
     }
-    return LudoColor.blue;
+    return null;
+  }
+
+  /// Color placed at the bottom-left corner of the board (always the local user).
+  LudoColor get perspectiveColor {
+    return resolveLocalUserColor(gameState) ?? preferredColor;
   }
 
   int diceValueFor(LudoColor color) {
@@ -141,6 +168,7 @@ class SessionController extends ChangeNotifier {
     onlineServerUrl = await storage.loadServerUrl();
     onlineUseCustomServer = await storage.loadUseCustomServer();
     tokenShape = await storage.loadTokenShape();
+    preferredColor = await storage.loadPreferredColor();
     stats = await storage.loadStats();
     savedOfflineGame = await storage.loadSavedOfflineGame();
     await voice.init();
@@ -181,6 +209,12 @@ class SessionController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setPreferredColor(LudoColor color) async {
+    preferredColor = color;
+    await storage.savePreferredColor(color);
+    notifyListeners();
+  }
+
   /// Wakes up the online connection immediately when returning from background (e.g. WhatsApp).
   void onAppResumed() {
     if (_onlineSession != null && !isConnected) {
@@ -203,12 +237,40 @@ class SessionController extends ChangeNotifier {
   void startOfflineGame({
     required List<PlayerSeat> seats,
     required LudoRules rules,
+    LudoColor? userColor,
   }) {
     _resetSessionState();
     mode = GameMode.offline;
     isHost = true;
-    myColor = null;
-    gameState = LudoEngine.createNewGame(seats: seats, rules: rules);
+
+    // Explicitly bind the local user's seat with localPeerId so it ALWAYS maps
+    // to the chosen color and stays fixed at the bottom-left corner.
+    final resolvedUserColor = userColor ??
+        seats
+            .firstWhere(
+              (s) =>
+                  s.kind == PlayerKind.human &&
+                  s.name.trim().toLowerCase() ==
+                      playerName.trim().toLowerCase(),
+              orElse: () => seats.firstWhere(
+                (s) => s.kind == PlayerKind.human,
+                orElse: () => seats.first,
+              ),
+            )
+            .color;
+
+    final boundSeats = seats.map((s) {
+      if (s.color == resolvedUserColor && s.kind == PlayerKind.human) {
+        return s.copyWith(peerId: localPeerId);
+      }
+      return s.peerId == localPeerId ? s.copyWith(clearPeerId: true) : s;
+    }).toList();
+
+    myColor = resolvedUserColor;
+    preferredColor = resolvedUserColor;
+    unawaited(storage.savePreferredColor(resolvedUserColor));
+
+    gameState = LudoEngine.createNewGame(seats: boundSeats, rules: rules);
     _persistOfflineGame(gameState);
     unawaited(sound.play(GameSound.turnBell));
     notifyListeners();
@@ -221,9 +283,9 @@ class SessionController extends ChangeNotifier {
     _resetSessionState();
     mode = GameMode.offline;
     isHost = true;
-    myColor = null;
     savedOfflineGame = target;
     gameState = target;
+    myColor = resolveLocalUserColor(target);
     if (target.lastDiceValue != null) {
       rollingDiceValue = target.lastDiceValue!;
       lastDiceByColor[target.currentTurn] = target.lastDiceValue!;
@@ -262,7 +324,10 @@ class SessionController extends ChangeNotifier {
       };
       await host.start();
       _lanHost = host;
-      myColor = LudoColor.red;
+      if (preferredColor != LudoColor.red) {
+        host.pickPeerColor(localPeerId, preferredColor);
+      }
+      myColor = preferredColor;
       isConnected = true;
       isConnecting = false;
       notifyListeners();
@@ -323,7 +388,10 @@ class SessionController extends ChangeNotifier {
         final session = _createBoundOnlineSession();
         await session.createRoom();
         _onlineSession = session;
-        myColor = LudoColor.red;
+        if (preferredColor != LudoColor.red) {
+          session.pickColor(preferredColor);
+        }
+        myColor = preferredColor;
         isConnecting = false;
         isConnected = true;
         notifyListeners();
@@ -344,6 +412,9 @@ class SessionController extends ChangeNotifier {
       final client = _createBoundClient();
       await client.createOnlineRoom(serverUrl: url, playerName: playerName);
       _client = client;
+      if (preferredColor != LudoColor.red) {
+        client.pickColor(preferredColor);
+      }
       isConnecting = false;
       notifyListeners();
       return true;
@@ -506,11 +577,32 @@ class SessionController extends ChangeNotifier {
   }
 
   void pickLobbyColor(LudoColor color) {
+    PlayerSeat? target;
+    final seats = lobby?.seats;
+    if (seats != null) {
+      for (final s in seats) {
+        if (s.color == color) {
+          target = s;
+          break;
+        }
+      }
+    }
+    if (target != null &&
+        target.kind == PlayerKind.human &&
+        target.peerId != localPeerId &&
+        target.peerId != _client?.peerId) {
+      return;
+    }
+    preferredColor = color;
+    unawaited(storage.savePreferredColor(color));
     if (_onlineSession != null) {
       _onlineSession!.pickColor(color);
-    } else {
-      _client?.pickColor(color);
+    } else if (_lanHost != null && isHost) {
+      _lanHost!.pickPeerColor(localPeerId, color);
+    } else if (_client != null) {
+      _client!.pickColor(color);
     }
+    notifyListeners();
   }
 
   bool startNetworkGame() {
@@ -671,6 +763,13 @@ class SessionController extends ChangeNotifier {
     }
 
     gameState = incoming;
+    for (final seat in incoming.activeSeats) {
+      if (seat.peerId != null &&
+          (seat.peerId == localPeerId || seat.peerId == _client?.peerId)) {
+        myColor = seat.color;
+        break;
+      }
+    }
     if (incoming.lastDiceValue != null) {
       rollingDiceValue = incoming.lastDiceValue!;
     }
@@ -1029,6 +1128,7 @@ class SessionController extends ChangeNotifier {
     unreadChatCount = 0;
     lobby = null;
     gameState = null;
+    myColor = null;
     errorMessage = null;
     isRollingDice = false;
     rollingDiceValue = 1;

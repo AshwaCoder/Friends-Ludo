@@ -16,6 +16,7 @@ class OfflineSetupScreen extends StatefulWidget {
 
 class _OfflineSetupScreenState extends State<OfflineSetupScreen> {
   late List<PlayerSeat> _seats;
+  late LudoColor _userColor;
   LudoRules _rules = const LudoRules();
   AiDifficulty _difficulty = AiDifficulty.medium;
   int _playerCount = 4;
@@ -23,55 +24,107 @@ class _OfflineSetupScreenState extends State<OfflineSetupScreen> {
   @override
   void initState() {
     super.initState();
-    _seats = [
-      PlayerSeat(
-        color: LudoColor.red,
-        name: 'Red Bot',
+    _userColor = widget.session.preferredColor;
+    _seats = LudoColor.values.map((color) {
+      if (color == _userColor) {
+        return PlayerSeat(
+          color: color,
+          name: widget.session.playerName,
+          kind: PlayerKind.human,
+          peerId: widget.session.localPeerId,
+          isReady: true,
+        );
+      }
+      return PlayerSeat(
+        color: color,
+        name: '${color.label} Bot',
         kind: PlayerKind.ai,
         aiDifficulty: _difficulty,
         isReady: true,
-      ),
-      PlayerSeat(
-        color: LudoColor.green,
-        name: 'Green Bot',
-        kind: PlayerKind.ai,
-        aiDifficulty: _difficulty,
-        isReady: true,
-      ),
-      PlayerSeat(
-        color: LudoColor.yellow,
-        name: 'Yellow Bot',
-        kind: PlayerKind.ai,
-        aiDifficulty: _difficulty,
-        isReady: true,
-      ),
-      PlayerSeat(
-        color: LudoColor.blue,
+      );
+    }).toList();
+  }
+
+  void _selectUserColor(LudoColor targetColor) {
+    if (targetColor == _userColor) return;
+    final oldColor = _userColor;
+    setState(() {
+      final oldIdx = _seats.indexWhere((s) => s.color == oldColor);
+      final targetIdx = _seats.indexWhere((s) => s.color == targetColor);
+      if (oldIdx < 0 || targetIdx < 0) return;
+
+      final oldUserSeat = _seats[oldIdx];
+      final displacedSeat = _seats[targetIdx];
+
+      _seats[targetIdx] = oldUserSeat.copyWith(
+        color: targetColor,
         name: widget.session.playerName,
         kind: PlayerKind.human,
+        peerId: widget.session.localPeerId,
         isReady: true,
-      ),
-    ];
+      );
+
+      if (displacedSeat.kind == PlayerKind.ai) {
+        _seats[oldIdx] = displacedSeat.copyWith(
+          color: oldColor,
+          name: '${oldColor.label} Bot',
+          clearPeerId: true,
+        );
+      } else if (displacedSeat.kind == PlayerKind.human) {
+        final wasDefaultLabel = LudoColor.values.any(
+          (c) => c.label.toLowerCase() == displacedSeat.name.trim().toLowerCase(),
+        );
+        _seats[oldIdx] = displacedSeat.copyWith(
+          color: oldColor,
+          name: wasDefaultLabel ? oldColor.label : displacedSeat.name,
+          clearPeerId: true,
+        );
+      } else {
+        _seats[oldIdx] = PlayerSeat(
+          color: oldColor,
+          name: '${oldColor.label} (Off)',
+          kind: PlayerKind.empty,
+        );
+      }
+
+      _userColor = targetColor;
+      _playerCount = _seats.where((s) => s.isActive).length;
+    });
+    widget.session.setPreferredColor(targetColor);
   }
 
   void _applyPlayerCount(int count) {
     setState(() {
       _playerCount = count;
+      final idx = _userColor.index;
       final activeColors = count == 2
-          ? [LudoColor.blue, LudoColor.green]
+          ? [_userColor, LudoColor.values[(idx + 2) % 4]]
           : count == 3
-              ? [LudoColor.blue, LudoColor.red, LudoColor.green]
+              ? [
+                  _userColor,
+                  LudoColor.values[(idx + 1) % 4],
+                  LudoColor.values[(idx + 2) % 4],
+                ]
               : LudoColor.values;
       _seats = LudoColor.values.map((color) {
         final existing = _seats.firstWhere((s) => s.color == color);
+        if (color == _userColor) {
+          return existing.copyWith(
+            name: widget.session.playerName,
+            kind: PlayerKind.human,
+            peerId: widget.session.localPeerId,
+            isReady: true,
+          );
+        }
         if (!activeColors.contains(color)) {
-          return existing.copyWith(kind: PlayerKind.empty);
+          return existing.copyWith(kind: PlayerKind.empty, clearPeerId: true);
         }
         if (existing.kind == PlayerKind.empty) {
           return existing.copyWith(
             kind: PlayerKind.ai,
             name: '${color.label} Bot',
             aiDifficulty: _difficulty,
+            clearPeerId: true,
           );
         }
         return existing;
@@ -80,47 +133,101 @@ class _OfflineSetupScreenState extends State<OfflineSetupScreen> {
   }
 
   void _toggleSeatKind(int index) {
+    final seat = _seats[index];
+    if (seat.color == _userColor) return; // User seat is always locked to YOU
     final activeCount = _seats.where((s) => s.isActive).length;
     setState(() {
-      final seat = _seats[index];
       if (seat.kind == PlayerKind.human) {
         _seats[index] = seat.copyWith(
           kind: PlayerKind.ai,
           name: '${seat.color.label} Bot',
           aiDifficulty: _difficulty,
+          clearPeerId: true,
         );
       } else if (seat.kind == PlayerKind.ai) {
         if (activeCount > 2) {
-          _seats[index] = seat.copyWith(kind: PlayerKind.empty);
+          _seats[index] = seat.copyWith(
+            kind: PlayerKind.empty,
+            clearPeerId: true,
+          );
         } else {
           _seats[index] = seat.copyWith(
             kind: PlayerKind.human,
             name: seat.color.label,
+            clearPeerId: true,
           );
         }
       } else {
         _seats[index] = seat.copyWith(
           kind: PlayerKind.human,
           name: seat.color.label,
+          clearPeerId: true,
         );
       }
       _playerCount = _seats.where((s) => s.isActive).length;
     });
   }
 
-  void _startMatch() {
+  Future<void> _renameFriend(int index) async {
+    final seat = _seats[index];
+    if (seat.color == _userColor || seat.kind != PlayerKind.human) return;
+    final ctrl = TextEditingController(text: seat.name);
+    final updated = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppTheme.surface,
+        title: Text('${seat.color.label} Player Name'),
+        content: TextField(
+          controller: ctrl,
+          maxLength: 18,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: 'Friend name'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    if (updated != null && updated.isNotEmpty && mounted) {
+      setState(() {
+        _seats[index] = _seats[index].copyWith(name: updated);
+      });
+    }
+  }
+
+  void _startGame() {
     if (_seats.where((s) => s.isActive).length < 2) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Enable at least 2 players to start.')),
       );
       return;
     }
-    final synced = _seats
-        .map((s) => s.kind == PlayerKind.ai
-            ? s.copyWith(aiDifficulty: _difficulty)
-            : s)
-        .toList();
-    widget.session.startOfflineGame(seats: synced, rules: _rules);
+    final synced = _seats.map((s) {
+      if (s.color == _userColor) {
+        return s.copyWith(
+          name: widget.session.playerName,
+          kind: PlayerKind.human,
+          peerId: widget.session.localPeerId,
+          isReady: true,
+        );
+      }
+      if (s.kind == PlayerKind.ai) {
+        return s.copyWith(aiDifficulty: _difficulty, clearPeerId: true);
+      }
+      return s.copyWith(clearPeerId: true);
+    }).toList();
+    widget.session.startOfflineGame(
+      seats: synced,
+      rules: _rules,
+      userColor: _userColor,
+    );
     Navigator.of(context).pushReplacement(
       MaterialPageRoute<void>(
         builder: (_) => GameScreen(session: widget.session),
@@ -135,6 +242,83 @@ class _OfflineSetupScreenState extends State<OfflineSetupScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(18, 8, 18, 28),
         children: [
+          // Player colour picker
+          Text(
+            '${widget.session.playerName} (Bottom-Left)',
+            style: const TextStyle(
+              color: AppTheme.brass,
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.5,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: LudoColor.values.map((color) {
+              final selected = _userColor == color;
+              return Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: InkWell(
+                    onTap: () => _selectUserColor(color),
+                    borderRadius: BorderRadius.circular(14),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 160),
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      decoration: BoxDecoration(
+                        color: selected
+                            ? color.primary.withValues(alpha: 0.22)
+                            : AppTheme.surface,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: selected
+                              ? AppTheme.brass
+                              : color.primary.withValues(alpha: 0.4),
+                          width: selected ? 2.0 : 1.0,
+                        ),
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 26,
+                            height: 26,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: color.primary,
+                              border: Border.all(
+                                color: selected ? AppTheme.ivory : Colors.white24,
+                                width: selected ? 2.0 : 1.0,
+                              ),
+                            ),
+                            child: selected
+                                ? const Icon(
+                                    Icons.check_rounded,
+                                    size: 16,
+                                    color: Colors.white,
+                                  )
+                                : null,
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            color.label,
+                            style: TextStyle(
+                              color: selected
+                                  ? AppTheme.ivory
+                                  : AppTheme.textSecondary,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 18),
           // Player count selector
           const Text(
             'Players',
@@ -180,7 +364,7 @@ class _OfflineSetupScreenState extends State<OfflineSetupScreen> {
           const SizedBox(height: 18),
           // Seat list
           const Text(
-            'Seats (Tap badge to cycle Human / Bot / Off)',
+            'Seats (Tap badge to cycle Friend / AI Bot / Off)',
             style: TextStyle(
               color: AppTheme.brass,
               fontSize: 13,
@@ -191,6 +375,7 @@ class _OfflineSetupScreenState extends State<OfflineSetupScreen> {
           const SizedBox(height: 8),
           ...List.generate(4, (i) {
             final seat = _seats[i];
+            final isUserSeat = seat.color == _userColor;
             return Container(
               margin: const EdgeInsets.only(bottom: 9),
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -198,9 +383,12 @@ class _OfflineSetupScreenState extends State<OfflineSetupScreen> {
                 color: seat.isActive ? AppTheme.surface : AppTheme.bgMid,
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(
-                  color: seat.isActive
-                      ? seat.color.primary.withValues(alpha: 0.5)
-                      : AppTheme.borderSubtle,
+                  color: isUserSeat
+                      ? AppTheme.brass
+                      : (seat.isActive
+                          ? seat.color.primary.withValues(alpha: 0.5)
+                          : AppTheme.borderSubtle),
+                  width: isUserSeat ? 1.8 : 1.0,
                 ),
               ),
               child: Row(
@@ -213,59 +401,138 @@ class _OfflineSetupScreenState extends State<OfflineSetupScreen> {
                       color: seat.isActive
                           ? seat.color.primary
                           : seat.color.primary.withValues(alpha: 0.25),
+                      border: isUserSeat
+                          ? Border.all(color: AppTheme.ivory, width: 1.6)
+                          : null,
                     ),
+                    alignment: Alignment.center,
+                    child: seat.kind == PlayerKind.ai
+                        ? const Icon(Icons.smart_toy_rounded,
+                            size: 15, color: Colors.white)
+                        : null,
                   ),
                   const SizedBox(width: 12),
                   Expanded(
-                    child: Text(
-                      seat.isActive ? seat.name : '${seat.color.label} (Off)',
-                      style: TextStyle(
-                        color: seat.isActive
-                            ? AppTheme.textPrimary
-                            : AppTheme.textSecondary,
-                        fontWeight: FontWeight.w700,
-                        fontSize: 15,
-                      ),
+                    child: Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            seat.isActive
+                                ? seat.name
+                                : '${seat.color.label} (Off)',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: seat.isActive
+                                  ? AppTheme.textPrimary
+                                  : AppTheme.textSecondary,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 15,
+                            ),
+                          ),
+                        ),
+                        if (isUserSeat) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: AppTheme.brass.withValues(alpha: 0.24),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: const Text(
+                              'YOU',
+                              style: TextStyle(
+                                color: AppTheme.brass,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
-                  InkWell(
-                    onTap: () => _toggleSeatKind(i),
-                    borderRadius: BorderRadius.circular(10),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: AppTheme.surfaceElevated,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: AppTheme.borderSubtle),
+                  if (!isUserSeat && seat.kind == PlayerKind.human)
+                    IconButton(
+                      tooltip: 'Rename friend',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => _renameFriend(i),
+                      icon: const Icon(
+                        Icons.edit_rounded,
+                        size: 17,
+                        color: AppTheme.textSecondary,
                       ),
-                      child: Row(
+                    ),
+                  if (isUserSeat)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: AppTheme.brass.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: AppTheme.brass.withValues(alpha: 0.5),
+                        ),
+                      ),
+                      child: const Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(
-                            seat.kind == PlayerKind.human
-                                ? Icons.person_rounded
-                                : (seat.kind == PlayerKind.ai
-                                    ? Icons.smart_toy_rounded
-                                    : Icons.block_rounded),
-                            size: 16,
-                            color: AppTheme.brass,
-                          ),
-                          const SizedBox(width: 5),
+                          Icon(Icons.person_rounded,
+                              size: 15, color: AppTheme.brass),
+                          SizedBox(width: 4),
                           Text(
-                            seat.kind == PlayerKind.human
-                                ? 'Human'
-                                : (seat.kind == PlayerKind.ai ? 'AI Bot' : 'Off'),
-                            style: const TextStyle(
-                              color: AppTheme.ivory,
+                            'You',
+                            style: TextStyle(
+                              color: AppTheme.brass,
                               fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
+                              fontWeight: FontWeight.w800,
                             ),
                           ),
                         ],
                       ),
+                    )
+                  else
+                    InkWell(
+                      onTap: () => _toggleSeatKind(i),
+                      borderRadius: BorderRadius.circular(10),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: AppTheme.surfaceElevated,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: AppTheme.borderSubtle),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              seat.kind == PlayerKind.human
+                                  ? Icons.person_outline_rounded
+                                  : (seat.kind == PlayerKind.ai
+                                      ? Icons.smart_toy_rounded
+                                      : Icons.block_rounded),
+                              size: 16,
+                              color: AppTheme.brass,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              seat.kind == PlayerKind.human
+                                  ? 'Friend'
+                                  : (seat.kind == PlayerKind.ai
+                                      ? 'AI Bot'
+                                      : 'Off'),
+                              style: const TextStyle(
+                                color: AppTheme.ivory,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
-                  ),
                 ],
               ),
             );
@@ -359,7 +626,7 @@ class _OfflineSetupScreenState extends State<OfflineSetupScreen> {
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           TokenPreviewBadge(
-                            color: LudoColor.red,
+                            color: _userColor,
                             shape: shape,
                             size: 36,
                           ),
@@ -446,7 +713,7 @@ class _OfflineSetupScreenState extends State<OfflineSetupScreen> {
           ),
           const SizedBox(height: 22),
           ElevatedButton.icon(
-            onPressed: _startMatch,
+            onPressed: _startGame,
             icon: const Icon(Icons.play_arrow_rounded, size: 22),
             label: const Text('Start Game'),
           ),

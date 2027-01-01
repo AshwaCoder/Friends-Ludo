@@ -329,21 +329,35 @@ class LanHostServer {
     _broadcastLobby();
   }
 
+  void pickPeerColor(String peerId, LudoColor desired) =>
+      _swapPeerColor(peerId, desired);
+
   void _swapPeerColor(String peerId, LudoColor desired) {
     if (_lobby == null || _lobby!.started) return;
     final currentIdx = _lobby!.seats.indexWhere((s) => s.peerId == peerId);
     final targetIdx = _lobby!.seats.indexWhere((s) => s.color == desired);
     if (currentIdx < 0 || targetIdx < 0 || currentIdx == targetIdx) return;
-    if (_lobby!.seats[targetIdx].isActive) return;
+
+    final targetSeat = _lobby!.seats[targetIdx];
+    // Never displace another human player; allow moving into empty or AI bot seats.
+    if (targetSeat.kind == PlayerKind.human) return;
 
     final updated = List<PlayerSeat>.from(_lobby!.seats);
     final moving = updated[currentIdx];
+    final oldColor = moving.color;
     updated[targetIdx] = moving.copyWith(color: desired);
-    updated[currentIdx] = PlayerSeat(
-      color: moving.color,
-      name: '${moving.color.label} Slot',
-      kind: PlayerKind.empty,
-    );
+    if (targetSeat.kind == PlayerKind.ai) {
+      updated[currentIdx] = targetSeat.copyWith(
+        color: oldColor,
+        name: '${oldColor.label} Bot',
+      );
+    } else {
+      updated[currentIdx] = PlayerSeat(
+        color: oldColor,
+        name: '${oldColor.label} Slot',
+        kind: PlayerKind.empty,
+      );
+    }
     _peerColors[peerId] = desired;
     _lobby = _lobby!.copyWith(seats: updated);
     _broadcastLobby();
