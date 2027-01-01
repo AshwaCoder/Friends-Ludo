@@ -88,7 +88,7 @@ class LudoAi {
         var enemyProgress = 0;
         for (final seat in state.activeSeats) {
           if (seat.color == color) continue;
-          for (final opp in state.tokens[seat.color] ?? const []) {
+          for (final opp in state.tokens[seat.color] ?? const <LudoToken>[]) {
             if (opp.trackIndex == destIdx) {
               captureCount++;
               enemyProgress += opp.step;

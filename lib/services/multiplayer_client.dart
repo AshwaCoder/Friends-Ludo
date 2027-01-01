@@ -3,6 +3,7 @@ import 'dart:io';
 import '../models/chat_message.dart';
 import '../models/ludo_types.dart';
 import '../models/net_messages.dart';
+import 'lan_host_server.dart';
 
 /// Unified WebSocket client used for BOTH:
 /// 1. Joining a friend's LAN/Hotspot P2P room (no internet)
