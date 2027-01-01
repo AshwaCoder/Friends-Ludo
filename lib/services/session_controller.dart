@@ -11,6 +11,7 @@ import '../models/net_messages.dart';
 import '../models/player_stats.dart';
 import 'lan_host_server.dart';
 import 'multiplayer_client.dart';
+import 'serverless_online_session.dart';
 import 'storage_service.dart';
 
 class SessionController extends ChangeNotifier {
@@ -21,6 +22,7 @@ class SessionController extends ChangeNotifier {
   late final String localPeerId;
   String playerName = 'Player';
   String onlineServerUrl = StorageService.defaultRelayUrl;
+  bool onlineUseCustomServer = false;
   TokenShape tokenShape = TokenShape.pawn;
   PlayerStats stats = const PlayerStats();
   LudoGameState? savedOfflineGame;
@@ -31,6 +33,7 @@ class SessionController extends ChangeNotifier {
 
   LanHostServer? _lanHost;
   MultiplayerClient? _client;
+  ServerlessOnlineSession? _onlineSession;
 
   LobbyState? lobby;
   LudoGameState? gameState;
@@ -65,7 +68,11 @@ class SessionController extends ChangeNotifier {
   }
 
   bool get isNetworkGame => mode != GameMode.offline;
-  String? get roomCode => _lanHost?.roomCode ?? lobby?.roomCode ?? _client?.roomCode;
+  String? get roomCode =>
+      _onlineSession?.roomCode ??
+      _lanHost?.roomCode ??
+      lobby?.roomCode ??
+      _client?.roomCode;
   String? get lanJoinIp => _lanHost?.hostAddress;
   int? get lanJoinPort => _lanHost?.port;
   String? get lanQrPayload => _lanHost?.qrPayload;
@@ -99,6 +106,7 @@ class SessionController extends ChangeNotifier {
     playerName = await storage.loadPlayerName();
     sound.enabled = await storage.loadSoundEnabled();
     onlineServerUrl = await storage.loadServerUrl();
+    onlineUseCustomServer = await storage.loadUseCustomServer();
     tokenShape = await storage.loadTokenShape();
     stats = await storage.loadStats();
     savedOfflineGame = await storage.loadSavedOfflineGame();
@@ -124,6 +132,12 @@ class SessionController extends ChangeNotifier {
         ? StorageService.defaultRelayUrl
         : url.trim();
     await storage.saveServerUrl(onlineServerUrl);
+    notifyListeners();
+  }
+
+  Future<void> setOnlineUseCustomServer(bool useCustom) async {
+    onlineUseCustomServer = useCustom;
+    await storage.saveUseCustomServer(useCustom);
     notifyListeners();
   }
 
@@ -242,8 +256,6 @@ class SessionController extends ChangeNotifier {
   // ───────────────────────── ONLINE MULTIPLAYER ─────────────────────────
 
   Future<bool> createOnlineRoom({String? customServerUrl}) async {
-    final url = (customServerUrl ?? onlineServerUrl).trim();
-    await updateServerUrl(url);
     _resetSessionState();
     mode = GameMode.online;
     isHost = true;
@@ -251,6 +263,28 @@ class SessionController extends ChangeNotifier {
     errorMessage = null;
     notifyListeners();
 
+    if (!onlineUseCustomServer) {
+      try {
+        final session = _createBoundOnlineSession();
+        await session.createRoom();
+        _onlineSession = session;
+        myColor = LudoColor.red;
+        isConnecting = false;
+        isConnected = true;
+        notifyListeners();
+        return true;
+      } catch (e) {
+        errorMessage =
+            'Could not connect to Instant Online. Check your internet connection, or switch to P2P Nearby!';
+        isConnecting = false;
+        isConnected = false;
+        notifyListeners();
+        return false;
+      }
+    }
+
+    final url = (customServerUrl ?? onlineServerUrl).trim();
+    await updateServerUrl(url);
     try {
       final client = _createBoundClient();
       await client.createOnlineRoom(serverUrl: url, playerName: playerName);
@@ -260,7 +294,7 @@ class SessionController extends ChangeNotifier {
       return true;
     } catch (e) {
       errorMessage =
-          'Could not reach Online relay server ($url). Check your internet, update Server URL, or use P2P Nearby!';
+          'Could not reach custom relay server ($url). Switch to Instant Online in server settings, or check the URL.';
       isConnecting = false;
       isConnected = false;
       notifyListeners();
@@ -272,8 +306,7 @@ class SessionController extends ChangeNotifier {
     required String code,
     String? customServerUrl,
   }) async {
-    final url = (customServerUrl ?? onlineServerUrl).trim();
-    await updateServerUrl(url);
+    final cleanCode = code.trim().toUpperCase();
     _resetSessionState();
     mode = GameMode.online;
     isHost = false;
@@ -281,11 +314,33 @@ class SessionController extends ChangeNotifier {
     errorMessage = null;
     notifyListeners();
 
+    if (!onlineUseCustomServer) {
+      try {
+        final session = _createBoundOnlineSession();
+        await session.joinRoom(cleanCode);
+        _onlineSession = session;
+        myColor = session.myColor;
+        isConnecting = false;
+        isConnected = true;
+        notifyListeners();
+        return true;
+      } catch (e) {
+        final raw = e.toString().replaceFirst('Bad state: ', '');
+        errorMessage = raw;
+        isConnecting = false;
+        isConnected = false;
+        notifyListeners();
+        return false;
+      }
+    }
+
+    final url = (customServerUrl ?? onlineServerUrl).trim();
+    await updateServerUrl(url);
     try {
       final client = _createBoundClient();
       await client.joinOnlineRoom(
         serverUrl: url,
-        roomCode: code.trim().toUpperCase(),
+        roomCode: cleanCode,
         playerName: playerName,
       );
       _client = client;
@@ -294,12 +349,45 @@ class SessionController extends ChangeNotifier {
       return true;
     } catch (e) {
       errorMessage =
-          'Could not join room ${code.toUpperCase()}. Verify server URL & room code.';
+          'Could not join room $cleanCode on custom relay. Switch to Instant Online in server settings, or verify the URL & room code.';
       isConnecting = false;
       isConnected = false;
       notifyListeners();
       return false;
     }
+  }
+
+  ServerlessOnlineSession _createBoundOnlineSession() {
+    final session = ServerlessOnlineSession(
+      peerId: localPeerId,
+      playerName: playerName,
+    );
+    session.onConnectionChanged = (connected) {
+      isConnected = connected;
+      notifyListeners();
+    };
+    session.onError = (msg) {
+      errorMessage = msg;
+      notifyListeners();
+    };
+    session.onLobbyChanged = (l) {
+      lobby = l;
+      isHost = l.hostId == session.peerId;
+      for (final seat in l.seats) {
+        if (seat.peerId == session.peerId) myColor = seat.color;
+      }
+      notifyListeners();
+    };
+    session.onGameStateChanged = _applyRemoteGameState;
+    session.onChatMessage = _receiveChat;
+    session.onVoiceFrame = (peerId, data, level) {
+      unawaited(voice.playRemoteFrame(
+        peerId: peerId,
+        base64Adpcm: data,
+        level: level,
+      ));
+    };
+    return session;
   }
 
   MultiplayerClient _createBoundClient() {
@@ -335,7 +423,9 @@ class SessionController extends ChangeNotifier {
   // ───────────────────────── LOBBY ACTIONS ─────────────────────────
 
   void toggleBot(LudoColor color) {
-    if (_lanHost != null) {
+    if (_onlineSession != null) {
+      _onlineSession!.toggleBot(color);
+    } else if (_lanHost != null) {
       _lanHost!.toggleBotAtSeat(color);
     } else if (_client != null && isHost) {
       _client!.toggleBot(color);
@@ -343,7 +433,9 @@ class SessionController extends ChangeNotifier {
   }
 
   void updateLobbyRules(LudoRules rules) {
-    if (_lanHost != null) {
+    if (_onlineSession != null) {
+      _onlineSession!.updateRules(rules);
+    } else if (_lanHost != null) {
       _lanHost!.updateRules(rules);
     } else if (_client != null && isHost) {
       _client!.sendRules(rules);
@@ -351,14 +443,25 @@ class SessionController extends ChangeNotifier {
   }
 
   void setMyReady(bool ready) {
-    _client?.sendReady(ready);
+    if (_onlineSession != null) {
+      _onlineSession!.sendReady(ready);
+    } else {
+      _client?.sendReady(ready);
+    }
   }
 
   void pickLobbyColor(LudoColor color) {
-    _client?.pickColor(color);
+    if (_onlineSession != null) {
+      _onlineSession!.pickColor(color);
+    } else {
+      _client?.pickColor(color);
+    }
   }
 
   bool startNetworkGame() {
+    if (_onlineSession != null) {
+      return _onlineSession!.startGame();
+    }
     if (_lanHost != null) {
       return _lanHost!.startGame();
     }
@@ -562,6 +665,8 @@ class SessionController extends ChangeNotifier {
           unawaited(storage.saveOfflineGame(gameState));
           notifyListeners();
           _scheduleAiIfNeeded();
+        } else if (_onlineSession != null && isHost) {
+          _onlineSession!.hostRollDice();
         } else if (_lanHost != null) {
           _lanHost!.hostRollDice();
         } else if (_client != null && isHost) {
@@ -587,6 +692,8 @@ class SessionController extends ChangeNotifier {
           _maybeRecordGameStats(next);
           notifyListeners();
           _scheduleAiIfNeeded();
+        } else if (_onlineSession != null && isHost) {
+          _onlineSession!.hostMoveToken(chosenId);
         } else if (_lanHost != null) {
           _lanHost!.hostMoveToken(chosenId);
         } else if (_client != null && isHost) {
@@ -642,7 +749,9 @@ class SessionController extends ChangeNotifier {
       timestamp: DateTime.now(),
     );
 
-    if (_lanHost != null) {
+    if (_onlineSession != null) {
+      _onlineSession!.sendChat(msg);
+    } else if (_lanHost != null) {
       _lanHost!.sendHostChat(msg);
     } else if (_client != null) {
       _client!.sendChat(msg);
@@ -677,7 +786,9 @@ class SessionController extends ChangeNotifier {
   }
 
   void _handleOutgoingVoice(String base64Adpcm, double level) {
-    if (_lanHost != null) {
+    if (_onlineSession != null) {
+      _onlineSession!.sendVoice(base64Adpcm, level);
+    } else if (_lanHost != null) {
       _lanHost!.relayHostVoice(base64Adpcm, level);
     } else if (_client != null) {
       _client!.sendVoice(base64Adpcm, level);
@@ -699,6 +810,8 @@ class SessionController extends ChangeNotifier {
     _aiTimer?.cancel();
     _diceAnimTimer?.cancel();
     await voice.stopSession();
+    await _onlineSession?.dispose();
+    _onlineSession = null;
     await _lanHost?.stop();
     _lanHost = null;
     await _client?.disconnect();
@@ -739,6 +852,7 @@ class SessionController extends ChangeNotifier {
     }
     voice.dispose();
     sound.dispose();
+    _onlineSession?.dispose();
     _lanHost?.stop();
     _client?.disconnect();
     super.dispose();

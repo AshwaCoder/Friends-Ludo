@@ -108,35 +108,84 @@ class _OnlineLobbyScreenState extends State<OnlineLobbyScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
-                          'WebSocket Relay Server',
-                          style: TextStyle(
-                            color: AppTheme.brass,
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w700,
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text(
+                            'Use Custom Relay Server',
+                            style: TextStyle(
+                              color: AppTheme.ivory,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 8),
-                        TextField(
-                          controller: _serverCtrl,
-                          decoration: const InputDecoration(
-                            hintText: 'wss://your-relay.onrender.com',
-                            isDense: true,
+                          subtitle: const Text(
+                            'Off = Instant Online (works immediately, zero setup)',
+                            style: TextStyle(
+                              color: AppTheme.textSecondary,
+                              fontSize: 11.5,
+                            ),
                           ),
+                          value: widget.session.onlineUseCustomServer,
+                          onChanged: (v) =>
+                              widget.session.setOnlineUseCustomServer(v),
                         ),
-                        const SizedBox(height: 8),
-                        const Text(
-                          'Deploy the included server/ folder for free on Render, Railway, or Docker for instant internet play + voice relay.',
-                          style: TextStyle(
-                            color: AppTheme.textSecondary,
-                            fontSize: 11.5,
-                            height: 1.35,
+                        if (widget.session.onlineUseCustomServer) ...[
+                          const SizedBox(height: 6),
+                          TextField(
+                            controller: _serverCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'WebSocket Relay URL',
+                              hintText: 'wss://your-relay.onrender.com',
+                              isDense: true,
+                            ),
                           ),
-                        ),
+                          const SizedBox(height: 6),
+                          const Text(
+                            'Deploy the included server/ folder for a private relay server.',
+                            style: TextStyle(
+                              color: AppTheme.textSecondary,
+                              fontSize: 11.5,
+                              height: 1.35,
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),
                 ],
+                // Active online mode indicator chip
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  margin: const EdgeInsets.only(bottom: 14),
+                  decoration: BoxDecoration(
+                    color: AppTheme.success.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: AppTheme.success.withValues(alpha: 0.4),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.bolt_rounded,
+                          size: 16, color: AppTheme.success),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          widget.session.onlineUseCustomServer
+                              ? 'Custom Relay: ${_serverCtrl.text.trim()}'
+                              : 'Instant Online Ready • No server setup required',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: AppTheme.ivory,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
                 if (!isInLobby) ...[
                   Container(
                     padding: const EdgeInsets.all(18),

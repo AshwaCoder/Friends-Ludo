@@ -95,4 +95,14 @@ class StorageService {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_keyTokenShape, shape.name);
   }
+
+  Future<bool> loadUseCustomServer() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_keyUseCustomServer) ?? false;
+  }
+
+  Future<void> saveUseCustomServer(bool useCustom) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyUseCustomServer, useCustom);
+  }
 }
