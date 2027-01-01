@@ -69,5 +69,45 @@ void main() {
       expect(sub[2], 0x00);
       expect(sub[3], 0x07);
     });
+
+    test('parses SUBACK packetId accurately', () {
+      final subAck = Uint8List.fromList(const [0x90, 0x04, 0x01, 0x2A, 0x00, 0x00]);
+      final decoded = MqttPacketCodec.decodeStream(subAck);
+      expect(decoded.frames.length, 1);
+      expect(decoded.frames.first.type, 9);
+      expect(decoded.frames.first.packetId, 0x012A);
+    });
+
+    test('encodes and decodes retained PUBLISH flag (0x31)', () {
+      final encoded = MqttPacketCodec.encodePublish(
+        topic: 'friendsludo/v1/rooms/E12345/info',
+        message: '{"roomCode":"E12345"}',
+        retain: true,
+      );
+      expect(encoded[0], 0x31);
+      final decoded = MqttPacketCodec.decodeStream(encoded);
+      expect(decoded.frames.length, 1);
+      expect(decoded.frames.first.retained, isTrue);
+      expect(decoded.frames.first.payload, '{"roomCode":"E12345"}');
+    });
+
+    test('brokerTagFor and brokersForRoomCode pin Host and Guest to same broker', () {
+      expect(MqttWsTransport.brokerTagFor(MqttWsTransport.defaultBrokers[0]), 'E');
+      expect(MqttWsTransport.brokerTagFor(MqttWsTransport.defaultBrokers[1]), 'H');
+      expect(MqttWsTransport.brokerTagFor(MqttWsTransport.defaultBrokers[2]), 'M');
+
+      expect(
+        MqttWsTransport.brokersForRoomCode('H9K2P4').first,
+        MqttWsTransport.defaultBrokers[1],
+      );
+      expect(
+        MqttWsTransport.brokersForRoomCode('m3x7q2').first,
+        MqttWsTransport.defaultBrokers[2],
+      );
+      expect(
+        MqttWsTransport.brokersForRoomCode('E7P9M2').first,
+        MqttWsTransport.defaultBrokers[0],
+      );
+    });
   });
 }

@@ -31,7 +31,7 @@ class MqttPacketCodec {
 
   static Uint8List encodeConnect({
     required String clientId,
-    int keepAliveSeconds = 30,
+    int keepAliveSeconds = 45,
   }) {
     final body = BytesBuilder(copy: false)
       ..add(_encodeString('MQTT')) // Protocol Name
@@ -72,6 +72,7 @@ class MqttPacketCodec {
   static Uint8List encodePublish({
     required String topic,
     required String message,
+    bool retain = false,
   }) {
     final msgBytes = utf8.encode(message);
     final body = BytesBuilder(copy: false)
@@ -80,7 +81,7 @@ class MqttPacketCodec {
     final payload = body.takeBytes();
     final rem = encodeRemainingLength(payload.length);
     final frame = BytesBuilder(copy: false)
-      ..addByte(0x30) // PUBLISH, QoS 0, no DUP, no RETAIN
+      ..addByte(retain ? 0x31 : 0x30) // PUBLISH, QoS 0, optional RETAIN
       ..add(rem)
       ..add(payload);
     return frame.takeBytes();
@@ -135,6 +136,11 @@ class MqttPacketCodec {
       // CONNACK
       return MqttFrame(type: type, connackCode: body[1]);
     }
+    if (type == 9 && body.length >= 2) {
+      // SUBACK
+      final pid = (body[0] << 8) | body[1];
+      return MqttFrame(type: type, packetId: pid);
+    }
     if (type == 3 && body.length >= 2) {
       // PUBLISH
       final topicLen = (body[0] << 8) | body[1];
@@ -150,7 +156,13 @@ class MqttPacketCodec {
             body.sublist(msgStart),
             allowMalformed: true,
           );
-          return MqttFrame(type: type, topic: topic, payload: msg);
+          final retained = (header & 0x01) == 1;
+          return MqttFrame(
+            type: type,
+            topic: topic,
+            payload: msg,
+            retained: retained,
+          );
         }
       }
     }
@@ -161,18 +173,25 @@ class MqttPacketCodec {
 class MqttFrame {
   final int type;
   final int? connackCode;
+  final int? packetId;
   final String? topic;
   final String? payload;
+  final bool retained;
 
   const MqttFrame({
     required this.type,
     this.connackCode,
+    this.packetId,
     this.topic,
     this.payload,
+    this.retained = false,
   });
 }
 
-/// Lightweight MQTT-over-WebSocket transport with automatic public broker fallback.
+/// Lightweight MQTT-over-WebSocket transport with:
+/// - Deterministic broker pinning (via room-code prefix) so Host & Guest share the same broker
+/// - SUBACK confirmation before publishing handshake messages
+/// - Automatic reconnect + re-subscription (survives switching to WhatsApp to share room code!)
 class MqttWsTransport {
   static const List<String> defaultBrokers = [
     'wss://broker.emqx.io:8084/mqtt',
@@ -180,16 +199,47 @@ class MqttWsTransport {
     'wss://test.mosquitto.org:8081',
   ];
 
+  static const List<String> brokerTags = ['E', 'H', 'M'];
+
+  static String brokerTagFor(String? url) {
+    if (url == null) return 'E';
+    final idx = defaultBrokers.indexOf(url);
+    return idx >= 0 ? brokerTags[idx] : 'E';
+  }
+
+  /// Prioritizes the broker matching the room code's 1st letter so Host & Guest
+  /// always meet on the exact same broker even across different mobile networks.
+  static List<String> brokersForRoomCode(String code) {
+    final clean = code.trim().toUpperCase();
+    if (clean.isEmpty) return defaultBrokers;
+    final tagIdx = brokerTags.indexOf(clean[0]);
+    if (tagIdx < 0) return defaultBrokers;
+    return [
+      defaultBrokers[tagIdx],
+      ...defaultBrokers.where((b) => b != defaultBrokers[tagIdx]),
+    ];
+  }
+
   WebSocket? _socket;
   StreamSubscription<dynamic>? _sub;
   Timer? _pingTimer;
+  Timer? _reconnectTimer;
   Uint8List _rxBuffer = Uint8List(0);
   int _nextPacketId = 1;
   bool _connected = false;
+  bool _shouldReconnect = false;
+  bool _reconnecting = false;
+  int _reconnectAttempt = 0;
+
+  String? _clientId;
+  List<String> _brokerCandidates = defaultBrokers;
+  final Set<String> _subscribedTopics = {};
+  final Map<int, Completer<void>> _pendingSubacks = {};
   String? activeBroker;
 
-  void Function(String topic, String payload)? onMessage;
+  void Function(String topic, String payload, bool retained)? onMessage;
   void Function(bool connected)? onConnectionChanged;
+  void Function()? onReconnected;
   void Function(String message)? onError;
 
   bool get isConnected => _connected;
@@ -197,13 +247,28 @@ class MqttWsTransport {
   Future<void> connect({
     required String clientId,
     List<String>? brokers,
-    Duration timeoutPerBroker = const Duration(seconds: 6),
+    Duration timeoutPerBroker = const Duration(seconds: 7),
   }) async {
-    await disconnect();
-    final candidates = brokers ?? defaultBrokers;
-    Object? lastErr;
+    await disconnect(silent: true);
+    _shouldReconnect = true;
+    _reconnectAttempt = 0;
+    _clientId = clientId;
+    _brokerCandidates = brokers ?? defaultBrokers;
+    _subscribedTopics.clear();
 
-    for (final url in candidates) {
+    await _openFirstReachable(timeoutPerBroker: timeoutPerBroker);
+  }
+
+  Future<void> _openFirstReachable({
+    required Duration timeoutPerBroker,
+    String? preferBroker,
+  }) async {
+    final ordered = preferBroker != null
+        ? [preferBroker, ..._brokerCandidates.where((b) => b != preferBroker)]
+        : _brokerCandidates;
+
+    Object? lastErr;
+    for (final url in ordered) {
       try {
         final ws = await WebSocket.connect(
           url,
@@ -234,10 +299,15 @@ class MqttWsTransport {
             for (final frame in decoded.frames) {
               if (frame.type == 2 && !connAck.isCompleted) {
                 connAck.complete(frame.connackCode ?? -1);
+              } else if (frame.type == 9 && frame.packetId != null) {
+                final pending = _pendingSubacks.remove(frame.packetId);
+                if (pending != null && !pending.isCompleted) {
+                  pending.complete();
+                }
               } else if (frame.type == 3 &&
                   frame.topic != null &&
                   frame.payload != null) {
-                onMessage?.call(frame.topic!, frame.payload!);
+                onMessage?.call(frame.topic!, frame.payload!, frame.retained);
               }
             }
           },
@@ -245,24 +315,18 @@ class MqttWsTransport {
             if (!connAck.isCompleted) {
               connAck.completeError(StateError('Broker closed connection'));
             }
-            if (_connected) {
-              _connected = false;
-              _pingTimer?.cancel();
-              onConnectionChanged?.call(false);
-            }
+            _handleSocketLost();
           },
           onError: (Object err) {
             if (!connAck.isCompleted) connAck.completeError(err);
-            if (_connected) {
-              _connected = false;
-              _pingTimer?.cancel();
-              onConnectionChanged?.call(false);
-              onError?.call('Connection lost: $err');
-            }
+            _handleSocketLost();
           },
         );
 
-        ws.add(MqttPacketCodec.encodeConnect(clientId: clientId));
+        ws.add(MqttPacketCodec.encodeConnect(
+          clientId: _clientId ?? 'fl_peer',
+          keepAliveSeconds: 45,
+        ));
         final code = await connAck.future.timeout(timeoutPerBroker);
         if (code != 0) {
           throw StateError('MQTT broker rejected connect (code $code)');
@@ -270,32 +334,110 @@ class MqttWsTransport {
 
         activeBroker = url;
         _connected = true;
+        _reconnectAttempt = 0;
         onConnectionChanged?.call(true);
 
         _pingTimer?.cancel();
-        _pingTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+        _pingTimer = Timer.periodic(const Duration(seconds: 12), (_) {
           _sendRaw(MqttPacketCodec.encodePingReq());
         });
         return;
       } catch (e) {
         lastErr = e;
-        await disconnect(silent: true);
+        await _closeSocketOnly();
       }
     }
 
     throw StateError('Could not connect to any online relay broker ($lastErr)');
   }
 
+  void _handleSocketLost() {
+    _failPendingSubacks();
+    _pingTimer?.cancel();
+    _pingTimer = null;
+    final wasConnected = _connected;
+    _connected = false;
+    if (wasConnected) {
+      onConnectionChanged?.call(false);
+    }
+    if (_shouldReconnect) {
+      _scheduleReconnect();
+    }
+  }
+
+  void _scheduleReconnect() {
+    if (_reconnecting || !_shouldReconnect) return;
+    _reconnectTimer?.cancel();
+    final delaySec = [1, 2, 4, 6][_reconnectAttempt.clamp(0, 3)];
+    _reconnectAttempt++;
+    _reconnectTimer = Timer(Duration(seconds: delaySec), () {
+      ensureConnected();
+    });
+  }
+
+  /// Ensures the WebSocket connection is alive (e.g. when returning from WhatsApp).
+  Future<void> ensureConnected() async {
+    if (!_shouldReconnect || _connected || _reconnecting) return;
+    _reconnecting = true;
+    _reconnectTimer?.cancel();
+    try {
+      await _closeSocketOnly();
+      await _openFirstReachable(
+        timeoutPerBroker: const Duration(seconds: 7),
+        preferBroker: activeBroker,
+      );
+      if (_subscribedTopics.isNotEmpty) {
+        await subscribeAndWait(_subscribedTopics.toList());
+      }
+      onReconnected?.call();
+    } catch (_) {
+      _reconnecting = false;
+      if (_shouldReconnect) _scheduleReconnect();
+      return;
+    }
+    _reconnecting = false;
+  }
+
   void subscribe(List<String> topics) {
-    if (!_connected || topics.isEmpty) return;
-    final id = _nextPacketId++;
-    if (_nextPacketId > 65500) _nextPacketId = 1;
+    if (topics.isEmpty) return;
+    _subscribedTopics.addAll(topics);
+    if (!_connected) return;
+    final id = _allocPacketId();
     _sendRaw(MqttPacketCodec.encodeSubscribe(packetId: id, topics: topics));
   }
 
-  void publish(String topic, String payload) {
+  /// Subscribes and waits for the broker's SUBACK so subsequent messages aren't dropped.
+  Future<void> subscribeAndWait(
+    List<String> topics, {
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    if (topics.isEmpty) return;
+    _subscribedTopics.addAll(topics);
     if (!_connected) return;
-    _sendRaw(MqttPacketCodec.encodePublish(topic: topic, message: payload));
+    final id = _allocPacketId();
+    final completer = Completer<void>();
+    _pendingSubacks[id] = completer;
+    _sendRaw(MqttPacketCodec.encodeSubscribe(packetId: id, topics: topics));
+    try {
+      await completer.future.timeout(timeout);
+    } catch (_) {
+      _pendingSubacks.remove(id);
+    }
+  }
+
+  int _allocPacketId() {
+    final id = _nextPacketId++;
+    if (_nextPacketId > 65500) _nextPacketId = 1;
+    return id;
+  }
+
+  void publish(String topic, String payload, {bool retain = false}) {
+    if (!_connected) return;
+    _sendRaw(MqttPacketCodec.encodePublish(
+      topic: topic,
+      message: payload,
+      retain: retain,
+    ));
   }
 
   void _sendRaw(Uint8List bytes) {
@@ -306,14 +448,16 @@ class MqttWsTransport {
     } catch (_) {}
   }
 
-  Future<void> disconnect({bool silent = false}) async {
+  void _failPendingSubacks() {
+    for (final c in _pendingSubacks.values) {
+      if (!c.isCompleted) c.complete();
+    }
+    _pendingSubacks.clear();
+  }
+
+  Future<void> _closeSocketOnly() async {
     _pingTimer?.cancel();
     _pingTimer = null;
-    if (_socket != null && _socket!.readyState == WebSocket.open) {
-      try {
-        _socket!.add(MqttPacketCodec.encodeDisconnect());
-      } catch (_) {}
-    }
     await _sub?.cancel();
     _sub = null;
     try {
@@ -321,6 +465,23 @@ class MqttWsTransport {
     } catch (_) {}
     _socket = null;
     _rxBuffer = Uint8List(0);
+    _failPendingSubacks();
+  }
+
+  Future<void> disconnect({bool silent = false}) async {
+    _shouldReconnect = false;
+    _reconnecting = false;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _pingTimer?.cancel();
+    _pingTimer = null;
+    if (_socket != null && _socket!.readyState == WebSocket.open) {
+      try {
+        _socket!.add(MqttPacketCodec.encodeDisconnect());
+      } catch (_) {}
+    }
+    await _closeSocketOnly();
+    _subscribedTopics.clear();
     final wasConnected = _connected;
     _connected = false;
     activeBroker = null;

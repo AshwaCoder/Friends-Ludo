@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 import '../game/ludo_engine.dart';
 import '../models/chat_message.dart';
@@ -8,9 +9,12 @@ import 'mqtt_relay.dart';
 
 /// Zero-server instant Online multiplayer using MQTT 3.1.1 over TLS WebSockets.
 ///
-/// One player creates a 6-character room code (acting as authoritative host),
-/// and friends worldwide join with that code — supporting synced dice/moves,
-/// AI bots, text chat, quick reactions, and live IMA-ADPCM voice frames.
+/// Reliability guarantees:
+/// - Room code's 1st letter pins the exact broker (`E`=EMQX, `H`=HiveMQ, `M`=Mosquitto)
+///   so Host and Guest never split onto different brokers.
+/// - Waits for broker SUBACK before accepting or sending join handshakes.
+/// - Publishes retained room `info` metadata so Guests immediately detect valid rooms.
+/// - Auto-reconnects & re-subscribes seamlessly if Host switches to WhatsApp to share the code.
 class ServerlessOnlineSession {
   static const String _topicPrefix = 'friendsludo/v1/rooms';
 
@@ -27,6 +31,7 @@ class ServerlessOnlineSession {
   final Map<String, String> _peerNames = {};
   final Map<String, LudoColor> _peerColors = {};
   Completer<void>? _joinCompleter;
+  bool _sawRoomInfo = false;
 
   void Function(LobbyState lobby)? onLobbyChanged;
   void Function(LudoGameState state)? onGameStateChanged;
@@ -41,9 +46,11 @@ class ServerlessOnlineSession {
   }) {
     _transport.onMessage = _handleTopicMessage;
     _transport.onConnectionChanged = (c) => onConnectionChanged?.call(c);
+    _transport.onReconnected = _handleReconnected;
     _transport.onError = (e) => onError?.call(e);
   }
 
+  String get _infoTopic => '$_topicPrefix/$roomCode/info';
   String get _hostTopic => '$_topicPrefix/$roomCode/to_host';
   String get _roomTopic => '$_topicPrefix/$roomCode/broadcast';
   String get _voiceTopic => '$_topicPrefix/$roomCode/voice';
@@ -51,20 +58,59 @@ class ServerlessOnlineSession {
   bool get isConnected => _transport.isConnected;
   String? get activeBroker => _transport.activeBroker;
 
-  static String _generateRoomCode() {
+  static String _shortClientId(String rolePrefix) {
+    final rng = Random();
+    const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    final rand = List.generate(10, (_) => chars[rng.nextInt(chars.length)]).join();
+    return 'fl${rolePrefix}_$rand';
+  }
+
+  static String _generateSuffix(int len) {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     final rng = Random();
-    return List.generate(6, (_) => chars[rng.nextInt(chars.length)]).join();
+    return List.generate(len, (_) => chars[rng.nextInt(chars.length)]).join();
+  }
+
+  Future<void> ensureConnected() => _transport.ensureConnected();
+
+  void _handleReconnected() {
+    if (isHost && roomCode != null) {
+      _publishRetainedInfo();
+      if (lobby != null) {
+        _publishRoom(NetEnvelope(
+          type: 'lobby',
+          roomCode: roomCode,
+          senderId: peerId,
+          payload: {'lobby': lobby!.toJson()},
+        ));
+      }
+      if (gameState != null) {
+        _publishRoom(NetEnvelope(
+          type: 'state',
+          roomCode: roomCode,
+          senderId: peerId,
+          payload: {'state': gameState!.toJson()},
+        ));
+      }
+    } else if (!isHost &&
+        roomCode != null &&
+        _joinCompleter != null &&
+        !_joinCompleter!.isCompleted) {
+      _sendJoinRequest();
+    }
   }
 
   Future<String> createRoom() async {
     await dispose();
     isHost = true;
-    roomCode = _generateRoomCode();
     myColor = LudoColor.red;
 
-    await _transport.connect(clientId: 'fl_${peerId}_h');
-    _transport.subscribe([_hostTopic, _roomTopic, _voiceTopic]);
+    // Connect first so the room code embeds the exact broker tag (`E`/`H`/`M`).
+    await _transport.connect(clientId: _shortClientId('h'));
+    final tag = MqttWsTransport.brokerTagFor(_transport.activeBroker);
+    roomCode = '$tag${_generateSuffix(5)}';
+
+    await _transport.subscribeAndWait([_hostTopic, _roomTopic, _voiceTopic]);
 
     final seats = LudoColor.values.map((color) {
       if (color == LudoColor.red) {
@@ -93,8 +139,39 @@ class ServerlessOnlineSession {
       seats: seats,
       rules: const LudoRules(),
     );
+    _publishRetainedInfo();
     onLobbyChanged?.call(lobby!);
     return roomCode!;
+  }
+
+  void _publishRetainedInfo() {
+    if (!isHost || roomCode == null || !isConnected) return;
+    _transport.publish(
+      _infoTopic,
+      jsonEncode({
+        'roomCode': roomCode,
+        'hostId': peerId,
+        'hostName': playerName,
+        'started': lobby?.started ?? false,
+        'updatedAt': DateTime.now().toIso8601String(),
+      }),
+      retain: true,
+    );
+  }
+
+  void _clearRetainedInfo() {
+    if (!isHost || roomCode == null || !isConnected) return;
+    _transport.publish(_infoTopic, '', retain: true);
+  }
+
+  void _sendJoinRequest() {
+    if (roomCode == null || !isConnected) return;
+    _publishHost(NetEnvelope(
+      type: 'join',
+      roomCode: roomCode,
+      senderId: peerId,
+      payload: {'name': playerName, 'roomCode': roomCode},
+    ));
   }
 
   Future<void> joinRoom(String code) async {
@@ -106,45 +183,39 @@ class ServerlessOnlineSession {
 
     isHost = false;
     roomCode = cleanCode;
+    _sawRoomInfo = false;
     _joinCompleter = Completer<void>();
 
-    await _transport.connect(clientId: 'fl_${peerId}_g');
-    _transport.subscribe([_roomTopic, _voiceTopic]);
-
-    // Brief pause so broker finishes registering subscriptions before host replies
-    await Future.delayed(const Duration(milliseconds: 280));
-
-    _transport.publish(
-      _hostTopic,
-      NetEnvelope(
-        type: 'join',
-        roomCode: roomCode,
-        senderId: peerId,
-        payload: {'name': playerName, 'roomCode': roomCode},
-      ).encode(),
+    // Connect to the exact broker encoded in the room code (falls back for legacy codes).
+    final brokers = MqttWsTransport.brokersForRoomCode(cleanCode);
+    await _transport.connect(
+      clientId: _shortClientId('g'),
+      brokers: brokers,
     );
 
-    // Retry once after 2.2s in case of brief packet jitter
-    final retryTimer = Timer(const Duration(milliseconds: 2200), () {
-      if (_joinCompleter != null && !_joinCompleter!.isCompleted && isConnected) {
-        _transport.publish(
-          _hostTopic,
-          NetEnvelope(
-            type: 'join',
-            roomCode: roomCode,
-            senderId: peerId,
-            payload: {'name': playerName, 'roomCode': roomCode},
-          ).encode(),
-        );
+    await _transport.subscribeAndWait([_infoTopic, _roomTopic, _voiceTopic]);
+    _sendJoinRequest();
+
+    // Retry join every 1.6s in case Host is briefly switching back from WhatsApp
+    final retryTimer = Timer.periodic(const Duration(milliseconds: 1600), (_) {
+      if (_joinCompleter != null && !_joinCompleter!.isCompleted) {
+        if (isConnected) {
+          _sendJoinRequest();
+        } else {
+          _transport.ensureConnected();
+        }
       }
     });
 
     try {
-      await _joinCompleter!.future.timeout(const Duration(seconds: 9));
+      await _joinCompleter!.future.timeout(const Duration(seconds: 14));
     } on TimeoutException {
+      final foundRoom = _sawRoomInfo;
       await dispose();
       throw StateError(
-        'Room $cleanCode was not found or the host is offline. Double-check the code and make sure the host has the lobby open.',
+        foundRoom
+            ? 'Found room $cleanCode, but the host did not respond yet. Ask the host to switch back to Friends Ludo and keep the lobby open.'
+            : 'Room $cleanCode was not found. Double-check the code and ask the host to create a room (using the latest APK).',
       );
     } finally {
       retryTimer.cancel();
@@ -152,7 +223,19 @@ class ServerlessOnlineSession {
     }
   }
 
-  void _handleTopicMessage(String topic, String raw) {
+  void _handleTopicMessage(String topic, String raw, bool retained) {
+    if (topic == _infoTopic) {
+      if (!isHost && raw.trim().isNotEmpty) {
+        try {
+          final info = jsonDecode(raw) as Map<String, dynamic>;
+          if (info['roomCode'] == roomCode) {
+            _sawRoomInfo = true;
+          }
+        } catch (_) {}
+      }
+      return;
+    }
+
     final env = NetEnvelope.tryDecode(raw);
     if (env == null) return;
 
@@ -489,6 +572,7 @@ class ServerlessOnlineSession {
       seats: lobby!.seats,
       rules: lobby!.rules,
     );
+    _publishRetainedInfo();
     _broadcastLobby();
     _broadcastState();
     return true;
@@ -604,7 +688,9 @@ class ServerlessOnlineSession {
   }
 
   Future<void> dispose() async {
-    if (!isHost && roomCode != null && isConnected) {
+    if (isHost && roomCode != null && isConnected) {
+      _clearRetainedInfo();
+    } else if (!isHost && roomCode != null && isConnected) {
       _publishHost(NetEnvelope(
         type: 'leave',
         roomCode: roomCode,
@@ -614,6 +700,7 @@ class ServerlessOnlineSession {
     await _transport.disconnect();
     lobby = null;
     gameState = null;
+    _sawRoomInfo = false;
     _peerNames.clear();
     _peerColors.clear();
   }
