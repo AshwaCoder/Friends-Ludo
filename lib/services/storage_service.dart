@@ -10,8 +10,9 @@ class StorageService {
   static const String _keySavedOfflineGame = 'saved_offline_game';
   static const String _keyStats = 'player_stats';
   static const String _keyTokenShape = 'token_shape';
+  static const String _keyUseCustomServer = 'online_use_custom_server';
 
-  static const String defaultRelayUrl = 'wss://friends-ludo-relay.onrender.com';
+  static const String defaultRelayUrl = 'wss://your-relay.onrender.com';
 
   Future<String> loadPlayerName() async {
     final prefs = await SharedPreferences.getInstance();
@@ -94,5 +95,15 @@ class StorageService {
   Future<void> saveTokenShape(TokenShape shape) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_keyTokenShape, shape.name);
+  }
+
+  Future<bool> loadUseCustomServer() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_keyUseCustomServer) ?? false;
+  }
+
+  Future<void> saveUseCustomServer(bool useCustom) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyUseCustomServer, useCustom);
   }
 }

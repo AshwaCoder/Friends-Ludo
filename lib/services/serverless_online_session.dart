@@ -1,0 +1,620 @@
+import 'dart:async';
+import 'dart:math';
+import '../game/ludo_engine.dart';
+import '../models/chat_message.dart';
+import '../models/ludo_types.dart';
+import '../models/net_messages.dart';
+import 'mqtt_relay.dart';
+
+/// Zero-server instant Online multiplayer using MQTT 3.1.1 over TLS WebSockets.
+///
+/// One player creates a 6-character room code (acting as authoritative host),
+/// and friends worldwide join with that code — supporting synced dice/moves,
+/// AI bots, text chat, quick reactions, and live IMA-ADPCM voice frames.
+class ServerlessOnlineSession {
+  static const String _topicPrefix = 'friendsludo/v1/rooms';
+
+  final MqttWsTransport _transport = MqttWsTransport();
+  final String peerId;
+  final String playerName;
+
+  bool isHost = false;
+  String? roomCode;
+  LudoColor? myColor;
+  LobbyState? lobby;
+  LudoGameState? gameState;
+
+  final Map<String, String> _peerNames = {};
+  final Map<String, LudoColor> _peerColors = {};
+  Completer<void>? _joinCompleter;
+
+  void Function(LobbyState lobby)? onLobbyChanged;
+  void Function(LudoGameState state)? onGameStateChanged;
+  void Function(ChatMessage message)? onChatMessage;
+  void Function(String peerId, String base64Adpcm, double level)? onVoiceFrame;
+  void Function(String message)? onError;
+  void Function(bool connected)? onConnectionChanged;
+
+  ServerlessOnlineSession({
+    required this.peerId,
+    required this.playerName,
+  }) {
+    _transport.onMessage = _handleTopicMessage;
+    _transport.onConnectionChanged = (c) => onConnectionChanged?.call(c);
+    _transport.onError = (e) => onError?.call(e);
+  }
+
+  String get _hostTopic => '$_topicPrefix/$roomCode/to_host';
+  String get _roomTopic => '$_topicPrefix/$roomCode/broadcast';
+  String get _voiceTopic => '$_topicPrefix/$roomCode/voice';
+
+  bool get isConnected => _transport.isConnected;
+  String? get activeBroker => _transport.activeBroker;
+
+  static String _generateRoomCode() {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    final rng = Random();
+    return List.generate(6, (_) => chars[rng.nextInt(chars.length)]).join();
+  }
+
+  Future<String> createRoom() async {
+    await dispose();
+    isHost = true;
+    roomCode = _generateRoomCode();
+    myColor = LudoColor.red;
+
+    await _transport.connect(clientId: 'fl_${peerId}_h');
+    _transport.subscribe([_hostTopic, _roomTopic, _voiceTopic]);
+
+    final seats = LudoColor.values.map((color) {
+      if (color == LudoColor.red) {
+        return PlayerSeat(
+          color: color,
+          name: playerName,
+          kind: PlayerKind.human,
+          peerId: peerId,
+          isReady: true,
+          isConnected: true,
+        );
+      }
+      return PlayerSeat(
+        color: color,
+        name: '${color.label} Slot',
+        kind: PlayerKind.empty,
+      );
+    }).toList();
+
+    _peerNames[peerId] = playerName;
+    _peerColors[peerId] = LudoColor.red;
+
+    lobby = LobbyState(
+      roomCode: roomCode!,
+      hostId: peerId,
+      seats: seats,
+      rules: const LudoRules(),
+    );
+    onLobbyChanged?.call(lobby!);
+    return roomCode!;
+  }
+
+  Future<void> joinRoom(String code) async {
+    await dispose();
+    final cleanCode = code.trim().toUpperCase();
+    if (cleanCode.length < 4) {
+      throw ArgumentError('Please enter a valid room code.');
+    }
+
+    isHost = false;
+    roomCode = cleanCode;
+    _joinCompleter = Completer<void>();
+
+    await _transport.connect(clientId: 'fl_${peerId}_g');
+    _transport.subscribe([_roomTopic, _voiceTopic]);
+
+    // Brief pause so broker finishes registering subscriptions before host replies
+    await Future.delayed(const Duration(milliseconds: 280));
+
+    _transport.publish(
+      _hostTopic,
+      NetEnvelope(
+        type: 'join',
+        roomCode: roomCode,
+        senderId: peerId,
+        payload: {'name': playerName, 'roomCode': roomCode},
+      ).encode(),
+    );
+
+    // Retry once after 2.2s in case of brief packet jitter
+    final retryTimer = Timer(const Duration(milliseconds: 2200), () {
+      if (_joinCompleter != null && !_joinCompleter!.isCompleted && isConnected) {
+        _transport.publish(
+          _hostTopic,
+          NetEnvelope(
+            type: 'join',
+            roomCode: roomCode,
+            senderId: peerId,
+            payload: {'name': playerName, 'roomCode': roomCode},
+          ).encode(),
+        );
+      }
+    });
+
+    try {
+      await _joinCompleter!.future.timeout(const Duration(seconds: 9));
+    } on TimeoutException {
+      await dispose();
+      throw StateError(
+        'Room $cleanCode was not found or the host is offline. Double-check the code and make sure the host has the lobby open.',
+      );
+    } finally {
+      retryTimer.cancel();
+      _joinCompleter = null;
+    }
+  }
+
+  void _handleTopicMessage(String topic, String raw) {
+    final env = NetEnvelope.tryDecode(raw);
+    if (env == null) return;
+
+    if (topic == _voiceTopic) {
+      if (env.senderId != null && env.senderId != peerId) {
+        final data = env.payload['data'] as String? ?? '';
+        final level = (env.payload['level'] as num?)?.toDouble() ?? 0.0;
+        if (data.isNotEmpty) {
+          onVoiceFrame?.call(env.senderId!, data, level);
+        }
+      }
+      return;
+    }
+
+    if (isHost && topic == _hostTopic) {
+      _handleHostInbox(env);
+      return;
+    }
+
+    if (topic == _roomTopic) {
+      _handleBroadcast(env);
+    }
+  }
+
+  void _handleHostInbox(NetEnvelope env) {
+    final from = env.senderId;
+    if (from == null || from.isEmpty || from == peerId) return;
+
+    switch (env.type) {
+      case 'join':
+        _hostHandleJoin(from, env.payload);
+        break;
+      case 'ready':
+        _updateSeatByPeer(
+          from,
+          (s) => s.copyWith(isReady: env.payload['isReady'] as bool? ?? false),
+        );
+        break;
+      case 'pick_color':
+        _hostSwapColor(
+          from,
+          LudoColor.fromName(env.payload['color'] as String? ?? ''),
+        );
+        break;
+      case 'roll_request':
+        hostRollDice(actorPeerId: from);
+        break;
+      case 'move_request':
+        final tokenId = env.payload['tokenId'] as int?;
+        if (tokenId != null) hostMoveToken(tokenId, actorPeerId: from);
+        break;
+      case 'leave':
+        _hostHandleLeave(from);
+        break;
+    }
+  }
+
+  void _hostHandleJoin(String from, Map<String, dynamic> payload) {
+    final currentLobby = lobby;
+    if (currentLobby == null) return;
+
+    final rawName = (payload['name'] as String?)?.trim();
+    final safeName = (rawName == null || rawName.isEmpty) ? 'Friend' : rawName;
+    _peerNames[from] = safeName;
+
+    final existingIdx = currentLobby.seats.indexWhere((s) => s.peerId == from);
+    if (existingIdx >= 0) {
+      final updated = List<PlayerSeat>.from(currentLobby.seats);
+      updated[existingIdx] =
+          updated[existingIdx].copyWith(isConnected: true, name: safeName);
+      lobby = currentLobby.copyWith(seats: updated);
+      _peerColors[from] = updated[existingIdx].color;
+    } else if (!currentLobby.started) {
+      final emptyIdx = currentLobby.seats.indexWhere((s) => !s.isActive);
+      if (emptyIdx < 0) {
+        _publishRoom(NetEnvelope(
+          type: 'error',
+          roomCode: roomCode,
+          senderId: peerId,
+          payload: {'targetPeerId': from, 'message': 'Room is full (4/4).'},
+        ));
+        return;
+      }
+      final updated = List<PlayerSeat>.from(currentLobby.seats);
+      updated[emptyIdx] = updated[emptyIdx].copyWith(
+        name: safeName,
+        kind: PlayerKind.human,
+        peerId: from,
+        isReady: false,
+        isConnected: true,
+      );
+      lobby = currentLobby.copyWith(seats: updated);
+      _peerColors[from] = updated[emptyIdx].color;
+    } else {
+      _publishRoom(NetEnvelope(
+        type: 'error',
+        roomCode: roomCode,
+        senderId: peerId,
+        payload: {'targetPeerId': from, 'message': 'Match already started.'},
+      ));
+      return;
+    }
+
+    _publishRoom(NetEnvelope(
+      type: 'joined',
+      roomCode: roomCode,
+      senderId: peerId,
+      payload: {
+        'targetPeerId': from,
+        'yourColor': _peerColors[from]?.name,
+        'lobby': lobby!.toJson(),
+        if (gameState != null) 'state': gameState!.toJson(),
+      },
+    ));
+    _broadcastLobby();
+
+    final sysMsg = ChatMessage(
+      id: 'sys_${DateTime.now().microsecondsSinceEpoch}',
+      senderId: 'system',
+      senderName: 'System',
+      text: '$safeName joined the room!',
+      isSystem: true,
+      timestamp: DateTime.now(),
+    );
+    _publishRoom(NetEnvelope(
+      type: 'chat',
+      roomCode: roomCode,
+      senderId: 'system',
+      payload: sysMsg.toJson(),
+    ));
+  }
+
+  void _hostHandleLeave(String from) {
+    final currentLobby = lobby;
+    if (currentLobby == null) return;
+    final name = _peerNames[from] ?? 'Friend';
+    if (!currentLobby.started) {
+      final updated = currentLobby.seats.map((s) {
+        if (s.peerId == from) {
+          return PlayerSeat(
+            color: s.color,
+            name: '${s.color.label} Slot',
+            kind: PlayerKind.empty,
+          );
+        }
+        return s;
+      }).toList();
+      lobby = currentLobby.copyWith(seats: updated);
+      _broadcastLobby();
+    } else {
+      _updateSeatByPeer(from, (s) => s.copyWith(isConnected: false));
+      if (gameState != null) {
+        final seats = gameState!.seats
+            .map((s) => s.peerId == from ? s.copyWith(isConnected: false) : s)
+            .toList();
+        gameState = gameState!.copyWith(seats: seats);
+        _broadcastState();
+      }
+    }
+    _publishRoom(NetEnvelope(
+      type: 'chat',
+      roomCode: roomCode,
+      senderId: 'system',
+      payload: ChatMessage(
+        id: 'sys_${DateTime.now().microsecondsSinceEpoch}',
+        senderId: 'system',
+        senderName: 'System',
+        text: '$name left the room.',
+        isSystem: true,
+        timestamp: DateTime.now(),
+      ).toJson(),
+    ));
+  }
+
+  void _hostSwapColor(String from, LudoColor desired) {
+    final currentLobby = lobby;
+    if (currentLobby == null || currentLobby.started) return;
+    final currentIdx = currentLobby.seats.indexWhere((s) => s.peerId == from);
+    final targetIdx = currentLobby.seats.indexWhere((s) => s.color == desired);
+    if (currentIdx < 0 || targetIdx < 0 || currentIdx == targetIdx) return;
+    if (currentLobby.seats[targetIdx].isActive) return;
+
+    final updated = List<PlayerSeat>.from(currentLobby.seats);
+    final moving = updated[currentIdx];
+    updated[targetIdx] = moving.copyWith(color: desired);
+    updated[currentIdx] = PlayerSeat(
+      color: moving.color,
+      name: '${moving.color.label} Slot',
+      kind: PlayerKind.empty,
+    );
+    _peerColors[from] = desired;
+    lobby = currentLobby.copyWith(seats: updated);
+    _broadcastLobby();
+  }
+
+  void _updateSeatByPeer(
+    String from,
+    PlayerSeat Function(PlayerSeat) transform,
+  ) {
+    if (lobby == null) return;
+    final updated = lobby!.seats
+        .map((s) => s.peerId == from ? transform(s) : s)
+        .toList();
+    lobby = lobby!.copyWith(seats: updated);
+    _broadcastLobby();
+  }
+
+  void _handleBroadcast(NetEnvelope env) {
+    switch (env.type) {
+      case 'joined':
+        final target = env.payload['targetPeerId'] as String?;
+        if (target == peerId) {
+          if (env.payload['yourColor'] is String) {
+            myColor = LudoColor.fromName(env.payload['yourColor'] as String);
+          }
+          if (env.payload['lobby'] is Map) {
+            lobby = LobbyState.fromJson(
+              Map<String, dynamic>.from(env.payload['lobby'] as Map),
+            );
+            onLobbyChanged?.call(lobby!);
+          }
+          if (env.payload['state'] is Map) {
+            gameState = LudoGameState.fromJson(
+              Map<String, dynamic>.from(env.payload['state'] as Map),
+            );
+            onGameStateChanged?.call(gameState!);
+          }
+          if (_joinCompleter != null && !_joinCompleter!.isCompleted) {
+            _joinCompleter!.complete();
+          }
+        }
+        break;
+      case 'lobby':
+        if (isHost) return;
+        if (env.payload['lobby'] is Map) {
+          final incoming = LobbyState.fromJson(
+            Map<String, dynamic>.from(env.payload['lobby'] as Map),
+          );
+          lobby = incoming;
+          for (final s in incoming.seats) {
+            if (s.peerId == peerId) myColor = s.color;
+          }
+          onLobbyChanged?.call(incoming);
+        }
+        break;
+      case 'state':
+        if (isHost) return;
+        if (env.payload['state'] is Map) {
+          final incoming = LudoGameState.fromJson(
+            Map<String, dynamic>.from(env.payload['state'] as Map),
+          );
+          gameState = incoming;
+          onGameStateChanged?.call(incoming);
+        }
+        break;
+      case 'chat':
+        onChatMessage?.call(ChatMessage.fromJson(env.payload));
+        break;
+      case 'error':
+        final target = env.payload['targetPeerId'] as String?;
+        if (target == null || target == peerId) {
+          final msg = env.payload['message'] as String? ?? 'Room error';
+          if (_joinCompleter != null && !_joinCompleter!.isCompleted) {
+            _joinCompleter!.completeError(StateError(msg));
+          } else {
+            onError?.call(msg);
+          }
+        }
+        break;
+    }
+  }
+
+  void toggleBot(LudoColor color, {AiDifficulty difficulty = AiDifficulty.medium}) {
+    if (!isHost || lobby == null || lobby!.started) return;
+    final updated = lobby!.seats.map((s) {
+      if (s.color != color || s.kind == PlayerKind.human) return s;
+      if (s.kind == PlayerKind.empty) {
+        return PlayerSeat(
+          color: color,
+          name: '${color.label} Bot',
+          kind: PlayerKind.ai,
+          aiDifficulty: difficulty,
+          isReady: true,
+        );
+      }
+      return PlayerSeat(
+        color: color,
+        name: '${color.label} Slot',
+        kind: PlayerKind.empty,
+      );
+    }).toList();
+    lobby = lobby!.copyWith(seats: updated);
+    _broadcastLobby();
+  }
+
+  void updateRules(LudoRules rules) {
+    if (!isHost || lobby == null || lobby!.started) return;
+    lobby = lobby!.copyWith(rules: rules);
+    _broadcastLobby();
+  }
+
+  void sendReady(bool ready) {
+    if (isHost) {
+      _updateSeatByPeer(peerId, (s) => s.copyWith(isReady: ready));
+    } else {
+      _publishHost(NetEnvelope(
+        type: 'ready',
+        roomCode: roomCode,
+        senderId: peerId,
+        payload: {'isReady': ready},
+      ));
+    }
+  }
+
+  void pickColor(LudoColor color) {
+    if (isHost) {
+      _hostSwapColor(peerId, color);
+    } else {
+      _publishHost(NetEnvelope(
+        type: 'pick_color',
+        roomCode: roomCode,
+        senderId: peerId,
+        payload: {'color': color.name},
+      ));
+    }
+  }
+
+  bool startGame() {
+    if (!isHost || lobby == null) return false;
+    final activeCount = lobby!.seats.where((s) => s.isActive).length;
+    if (activeCount < 2) return false;
+    lobby = lobby!.copyWith(started: true);
+    gameState = LudoEngine.createNewGame(
+      seats: lobby!.seats,
+      rules: lobby!.rules,
+    );
+    _broadcastLobby();
+    _broadcastState();
+    return true;
+  }
+
+  void requestRoll({int? forcedValue}) {
+    if (isHost) {
+      hostRollDice(actorPeerId: peerId, forcedValue: forcedValue);
+    } else {
+      _publishHost(NetEnvelope(
+        type: 'roll_request',
+        roomCode: roomCode,
+        senderId: peerId,
+      ));
+    }
+  }
+
+  void requestMove(int tokenId) {
+    if (isHost) {
+      hostMoveToken(tokenId, actorPeerId: peerId);
+    } else {
+      _publishHost(NetEnvelope(
+        type: 'move_request',
+        roomCode: roomCode,
+        senderId: peerId,
+        payload: {'tokenId': tokenId},
+      ));
+    }
+  }
+
+  void hostRollDice({String? actorPeerId, int? forcedValue}) {
+    final s = gameState;
+    if (!isHost || s == null || s.phase != TurnPhase.waitingForRoll) return;
+    final seat = s.seatFor(s.currentTurn);
+    if (seat.kind == PlayerKind.human &&
+        actorPeerId != null &&
+        seat.peerId != actorPeerId) {
+      return;
+    }
+    final (next, _) = LudoEngine.rollDice(s, forcedValue: forcedValue);
+    gameState = next;
+    _broadcastState();
+  }
+
+  void hostMoveToken(int tokenId, {String? actorPeerId}) {
+    final s = gameState;
+    if (!isHost || s == null || s.phase != TurnPhase.waitingForMove) return;
+    final seat = s.seatFor(s.currentTurn);
+    if (seat.kind == PlayerKind.human &&
+        actorPeerId != null &&
+        seat.peerId != actorPeerId) {
+      return;
+    }
+    try {
+      final (next, _) = LudoEngine.moveToken(s, tokenId);
+      gameState = next;
+      _broadcastState();
+    } catch (_) {}
+  }
+
+  void sendChat(ChatMessage message) {
+    _publishRoom(NetEnvelope(
+      type: 'chat',
+      roomCode: roomCode,
+      senderId: peerId,
+      payload: message.toJson(),
+    ));
+  }
+
+  void sendVoice(String base64Adpcm, double level) {
+    if (roomCode == null || !isConnected) return;
+    _transport.publish(
+      _voiceTopic,
+      NetEnvelope(
+        type: 'voice',
+        roomCode: roomCode,
+        senderId: peerId,
+        payload: {'data': base64Adpcm, 'level': level},
+      ).encode(),
+    );
+  }
+
+  void _broadcastLobby() {
+    if (lobby == null) return;
+    onLobbyChanged?.call(lobby!);
+    _publishRoom(NetEnvelope(
+      type: 'lobby',
+      roomCode: roomCode,
+      senderId: peerId,
+      payload: {'lobby': lobby!.toJson()},
+    ));
+  }
+
+  void _broadcastState() {
+    if (gameState == null) return;
+    onGameStateChanged?.call(gameState!);
+    _publishRoom(NetEnvelope(
+      type: 'state',
+      roomCode: roomCode,
+      senderId: peerId,
+      payload: {'state': gameState!.toJson()},
+    ));
+  }
+
+  void _publishRoom(NetEnvelope env) {
+    if (roomCode == null || !isConnected) return;
+    _transport.publish(_roomTopic, env.encode());
+  }
+
+  void _publishHost(NetEnvelope env) {
+    if (roomCode == null || !isConnected) return;
+    _transport.publish(_hostTopic, env.encode());
+  }
+
+  Future<void> dispose() async {
+    if (!isHost && roomCode != null && isConnected) {
+      _publishHost(NetEnvelope(
+        type: 'leave',
+        roomCode: roomCode,
+        senderId: peerId,
+      ));
+    }
+    await _transport.disconnect();
+    lobby = null;
+    gameState = null;
+    _peerNames.clear();
+    _peerColors.clear();
+  }
+}
