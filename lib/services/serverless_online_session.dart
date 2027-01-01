@@ -334,7 +334,7 @@ class ServerlessOnlineSession {
         type: 'error',
         roomCode: roomCode,
         senderId: peerId,
-        payload: {'targetPeerId': from, 'message': 'Match already started.'},
+        payload: {'targetPeerId': from, 'message': 'Game already started.'},
       ));
       return;
     }

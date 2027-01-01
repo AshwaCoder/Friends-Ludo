@@ -372,7 +372,7 @@ class _P2pLobbyScreenState extends State<P2pLobbyScreen> {
                           ? () => widget.session.startNetworkGame()
                           : null,
                       icon: const Icon(Icons.play_arrow_rounded),
-                      label: const Text('Start P2P Match'),
+                      label: const Text('Start P2P Game'),
                     )
                   else
                     const Center(

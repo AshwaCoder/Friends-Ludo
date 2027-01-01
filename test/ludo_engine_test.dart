@@ -168,5 +168,27 @@ void main() {
         expect(color.tokenLight, isNot(equals(color.tokenColor)));
       }
     });
+
+    test('board rotation places any target color yard at bottom-left (9, 0)', () {
+      for (final color in LudoColor.values) {
+        final turns = LudoBoardCoords.ccwTurnsForBottomLeft(color);
+        final (rawR, rawC) = LudoBoardCoords.yardOrigin(color);
+        final (rotR, rotC) = LudoBoardCoords.rotateCellRectOrigin(
+          rawR.toDouble(),
+          rawC.toDouble(),
+          6.0,
+          turns,
+        );
+        expect(rotR, closeTo(9.0, 0.001));
+        expect(rotC, closeTo(0.0, 0.001));
+
+        final corners = LudoBoardCoords.cornerColorsFor(color);
+        expect(corners.bottomLeft, color);
+        // Clockwise order BL -> TL -> TR -> BR
+        expect(corners.topLeft.index, (color.index + 1) % 4);
+        expect(corners.topRight.index, (color.index + 2) % 4);
+        expect(corners.bottomRight.index, (color.index + 3) % 4);
+      }
+    });
   });
 }

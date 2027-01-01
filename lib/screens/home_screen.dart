@@ -155,18 +155,20 @@ class HomeScreen extends StatelessWidget {
                       ),
                     ),
                     const Spacer(flex: 1),
-                    // Resume saved match
+                    // Resume saved game
                     if (hasResume) ...[
                       _ModeCard(
                         icon: Icons.play_circle_fill_rounded,
                         iconColor: AppTheme.success,
-                        title: 'Resume Offline Match',
+                        title: 'Resume Offline Game',
                         subtitle:
                             'Turn ${session.savedOfflineGame!.turnNumber} • ${session.savedOfflineGame!.seatFor(session.savedOfflineGame!.currentTurn).name}\'s turn',
                         highlight: true,
-                        onTap: () {
-                          session.resumeOfflineGame();
-                          Navigator.of(context).push(
+                        onTap: () async {
+                          final nav = Navigator.of(context);
+                          await session.resumeOfflineGame();
+                          if (session.gameState == null) return;
+                          nav.push(
                             MaterialPageRoute<void>(
                               builder: (_) => GameScreen(session: session),
                             ),

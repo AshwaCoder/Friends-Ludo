@@ -162,4 +162,54 @@ class LudoBoardCoords {
     if (step <= 55) return homeStretch[color]![step - 51];
     return finishedSlot(color, tokenId);
   }
+
+  /// Number of 90° counter-clockwise quarter turns needed to place
+  /// [bottomLeftColor]'s yard at the screen bottom-left (row 9..14, col 0..5).
+  static int ccwTurnsForBottomLeft(LudoColor bottomLeftColor) =>
+      (bottomLeftColor.index + 1) % 4;
+
+  /// Rotates a GridPos `(row, col)` CCW around board center `(7, 7)`.
+  static GridPos rotateGridPos(GridPos p, int ccwTurns) {
+    var r = p.row;
+    var c = p.col;
+    final t = ccwTurns & 3;
+    for (var i = 0; i < t; i++) {
+      final nextR = 14.0 - c;
+      final nextC = r;
+      r = nextR;
+      c = nextC;
+    }
+    return GridPos(r, c);
+  }
+
+  /// Rotates the top-left `(row, col)` of a square region of size [span] cells CCW.
+  static (double, double) rotateCellRectOrigin(
+    double row,
+    double col,
+    double span,
+    int ccwTurns,
+  ) {
+    final half = span / 2.0;
+    final center = GridPos(row + half - 0.5, col + half - 0.5);
+    final rotated = rotateGridPos(center, ccwTurns);
+    return (rotated.row - half + 0.5, rotated.col - half + 0.5);
+  }
+
+  /// Maps screen corners when [bottomLeftColor] sits at bottom-left,
+  /// preserving clockwise turn order (BL -> TL -> TR -> BR).
+  static ({
+    LudoColor bottomLeft,
+    LudoColor topLeft,
+    LudoColor topRight,
+    LudoColor bottomRight,
+  }) cornerColorsFor(LudoColor bottomLeftColor) {
+    LudoColor at(int offset) =>
+        LudoColor.values[(bottomLeftColor.index + offset) % 4];
+    return (
+      bottomLeft: at(0),
+      topLeft: at(1),
+      topRight: at(2),
+      bottomRight: at(3),
+    );
+  }
 }

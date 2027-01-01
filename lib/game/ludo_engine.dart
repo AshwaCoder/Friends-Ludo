@@ -351,7 +351,7 @@ class LudoEngine {
     final seatName = state.seatFor(color).name;
     String eventMsg;
     if (phase == TurnPhase.gameOver) {
-      eventMsg = '${state.seatFor(rankings.first).name} wins the match!';
+      eventMsg = '${state.seatFor(rankings.first).name} wins the game!';
     } else if (newlyFinished != null) {
       eventMsg = '$seatName finished in #${rankings.length} place!';
     } else if (captured.isNotEmpty) {

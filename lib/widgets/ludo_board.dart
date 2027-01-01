@@ -11,7 +11,10 @@ class LudoBoard extends StatefulWidget {
   final LudoColor? animatingColor;
   final int? animatingTokenId;
   final int? animatingStep;
+  final int? animatingFromStep;
+  final double animatingProgress;
   final TokenShape tokenShape;
+  final LudoColor bottomLeftColor;
   final void Function(int tokenId)? onTokenTap;
 
   const LudoBoard({
@@ -21,7 +24,10 @@ class LudoBoard extends StatefulWidget {
     this.animatingColor,
     this.animatingTokenId,
     this.animatingStep,
+    this.animatingFromStep,
+    this.animatingProgress = 0.0,
     this.tokenShape = TokenShape.pawn,
+    this.bottomLeftColor = LudoColor.blue,
     this.onTokenTap,
   });
 
@@ -49,13 +55,14 @@ class _LudoBoardState extends State<LudoBoard>
   }
 
   List<_TokenVisual> _computeTokenVisuals(double cellSize) {
+    final ccwTurns = LudoBoardCoords.ccwTurnsForBottomLeft(widget.bottomLeftColor);
     final activeColors = widget.state.activeSeats.map((s) => s.color).toSet();
     final grouped = <String, List<LudoToken>>{};
     final allTokens = <LudoToken>[];
 
     for (final color in LudoColor.values) {
       if (!activeColors.contains(color)) continue;
-      for (final token in widget.state.tokens[color] ?? const []) {
+      for (final token in widget.state.tokens[color] ?? const <LudoToken>[]) {
         final effectiveStep =
             (widget.animatingColor == color && widget.animatingTokenId == token.id)
                 ? (widget.animatingStep ?? token.step)
@@ -80,12 +87,36 @@ class _LudoBoardState extends State<LudoBoard>
 
       final basePos =
           LudoBoardCoords.positionFor(token.color, token.id, token.step);
-      var center = basePos.toCenterOffset(cellSize);
+      final rotatedPos = LudoBoardCoords.rotateGridPos(basePos, ccwTurns);
+      var center = rotatedPos.toCenterOffset(cellSize);
       var scale = 1.0;
+      var hopLift = 0.0;
 
-      if (token.step >= 0 && token.step <= 55) {
+      if (isAnimating && widget.animatingFromStep != null) {
+        final fromPos = LudoBoardCoords.rotateGridPos(
+          LudoBoardCoords.positionFor(
+            token.color,
+            token.id,
+            widget.animatingFromStep!,
+          ),
+          ccwTurns,
+        );
+        final t = widget.animatingProgress.clamp(0.0, 1.0);
+        // Smooth ease-in-out glide from previous cell center into target cell center
+        final eased = t < 0.5
+            ? 2 * t * t
+            : 1 - ((-2 * t + 2) * (-2 * t + 2)) / 2;
+        center = Offset.lerp(
+          fromPos.toCenterOffset(cellSize),
+          rotatedPos.toCenterOffset(cellSize),
+          eased,
+        )!;
+        final arc = sin(t * pi);
+        hopLift = -arc * cellSize * 0.44;
+        scale = 1.0 + arc * 0.16;
+      } else if (token.step >= 0 && token.step <= 55) {
         final key = '${basePos.row.round()}_${basePos.col.round()}';
-        final stack = grouped[key] ?? const [];
+        final stack = grouped[key] ?? const <LudoToken>[];
         if (stack.length > 1) {
           final idx = stack.indexWhere(
               (t) => t.color == token.color && t.id == token.id);
@@ -110,6 +141,7 @@ class _LudoBoardState extends State<LudoBoard>
         radius: cellSize * 0.36 * scale,
         isSelectable: isSelectable,
         isAnimating: isAnimating,
+        hopLift: hopLift,
       ));
     }
 
@@ -195,6 +227,7 @@ class _LudoBoardState extends State<LudoBoard>
                         state: widget.state,
                         visuals: visuals,
                         tokenShape: widget.tokenShape,
+                        bottomLeftColor: widget.bottomLeftColor,
                         pulse: _pulseCtrl.value,
                       ),
                     );
@@ -215,6 +248,7 @@ class _TokenVisual {
   final double radius;
   final bool isSelectable;
   final bool isAnimating;
+  final double hopLift;
 
   const _TokenVisual({
     required this.token,
@@ -222,6 +256,7 @@ class _TokenVisual {
     required this.radius,
     required this.isSelectable,
     required this.isAnimating,
+    this.hopLift = 0.0,
   });
 }
 
@@ -229,18 +264,29 @@ class _LudoBoardPainter extends CustomPainter {
   final LudoGameState state;
   final List<_TokenVisual> visuals;
   final TokenShape tokenShape;
+  final LudoColor bottomLeftColor;
   final double pulse;
 
   _LudoBoardPainter({
     required this.state,
     required this.visuals,
     required this.tokenShape,
+    required this.bottomLeftColor,
     required this.pulse,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
     final c = size.width / 15.0;
+    final ccwTurns = LudoBoardCoords.ccwTurnsForBottomLeft(bottomLeftColor);
+
+    Rect cellRect(GridPos p) {
+      final rp = LudoBoardCoords.rotateGridPos(p, ccwTurns);
+      return Rect.fromLTWH(rp.col * c, rp.row * c, c, c);
+    }
+
+    Offset cellCenter(GridPos p) =>
+        LudoBoardCoords.rotateGridPos(p, ccwTurns).toCenterOffset(c);
 
     // Warm ivory base
     canvas.drawRect(
@@ -255,15 +301,14 @@ class _LudoBoardPainter extends CustomPainter {
       ..strokeWidth = 0.85;
 
     for (final pos in LudoBoardCoords.outerTrack) {
-      final rect = Rect.fromLTWH(pos.col * c, pos.row * c, c, c);
-      canvas.drawRect(rect, gridPaint);
+      canvas.drawRect(cellRect(pos), gridPaint);
     }
 
     // Color home stretches
     for (final color in LudoColor.values) {
       final stretch = LudoBoardCoords.homeStretch[color]!;
       for (final pos in stretch) {
-        final rect = Rect.fromLTWH(pos.col * c, pos.row * c, c, c);
+        final rect = cellRect(pos);
         canvas.drawRect(rect, Paint()..color = color.primary);
         canvas.drawRect(
           rect,
@@ -275,10 +320,10 @@ class _LudoBoardPainter extends CustomPainter {
       }
     }
 
-    // Color start squares with crisp white star
+    // Color start squares with crisp white star (always upright!)
     for (final color in LudoColor.values) {
       final pos = LudoBoardCoords.outerTrack[color.startTrackIndex];
-      final rect = Rect.fromLTWH(pos.col * c, pos.row * c, c, c);
+      final rect = cellRect(pos);
       canvas.drawRect(rect, Paint()..color = color.primary);
       canvas.drawRect(
         rect,
@@ -296,16 +341,17 @@ class _LudoBoardPainter extends CustomPainter {
       );
     }
 
-    // Home entry gate chevrons
-    _drawEntryArrow(canvas, LudoBoardCoords.outerTrack[50].toCenterOffset(c), c, 0, LudoColor.red.primary);
-    _drawEntryArrow(canvas, LudoBoardCoords.outerTrack[11].toCenterOffset(c), c, pi / 2, LudoColor.green.primary);
-    _drawEntryArrow(canvas, LudoBoardCoords.outerTrack[24].toCenterOffset(c), c, pi, LudoColor.yellow.primary);
-    _drawEntryArrow(canvas, LudoBoardCoords.outerTrack[37].toCenterOffset(c), c, -pi / 2, LudoColor.blue.primary);
+    // Home entry gate chevrons (rotated along with track)
+    final rotAngle = -ccwTurns * pi / 2;
+    _drawEntryArrow(canvas, cellCenter(LudoBoardCoords.outerTrack[50]), c, 0 + rotAngle, LudoColor.red.primary);
+    _drawEntryArrow(canvas, cellCenter(LudoBoardCoords.outerTrack[11]), c, pi / 2 + rotAngle, LudoColor.green.primary);
+    _drawEntryArrow(canvas, cellCenter(LudoBoardCoords.outerTrack[24]), c, pi + rotAngle, LudoColor.yellow.primary);
+    _drawEntryArrow(canvas, cellCenter(LudoBoardCoords.outerTrack[37]), c, -pi / 2 + rotAngle, LudoColor.blue.primary);
 
-    // Safe star squares — crisp solid black star on ivory cell
+    // Safe star squares — crisp solid black star on ivory cell (always upright!)
     if (state.rules.safeStarsEnabled) {
       for (final idx in LudoBoardCoords.starTrackIndices) {
-        final center = LudoBoardCoords.outerTrack[idx].toCenterOffset(c);
+        final center = cellCenter(LudoBoardCoords.outerTrack[idx]);
         _drawStar(
           canvas,
           center,
@@ -318,7 +364,7 @@ class _LudoBoardPainter extends CustomPainter {
 
     // 4 Yards
     for (final color in LudoColor.values) {
-      _drawYard(canvas, color, c);
+      _drawYard(canvas, color, c, ccwTurns);
     }
 
     // Center 4-triangle jewel home
@@ -339,8 +385,14 @@ class _LudoBoardPainter extends CustomPainter {
     }
   }
 
-  void _drawYard(Canvas canvas, LudoColor color, double c) {
-    final (r0, c0) = LudoBoardCoords.yardOrigin(color);
+  void _drawYard(Canvas canvas, LudoColor color, double c, int ccwTurns) {
+    final (rawR0, rawC0) = LudoBoardCoords.yardOrigin(color);
+    final (r0, c0) = LudoBoardCoords.rotateCellRectOrigin(
+      rawR0.toDouble(),
+      rawC0.toDouble(),
+      6.0,
+      ccwTurns,
+    );
     final yardRect = Rect.fromLTWH(c0 * c, r0 * c, 6 * c, 6 * c);
     final isTurn = state.currentTurn == color && state.phase != TurnPhase.gameOver;
     final isActive = state.seatFor(color).isActive;
@@ -391,7 +443,7 @@ class _LudoBoardPainter extends CustomPainter {
 
     // 4 recessed token sockets
     for (final slot in LudoBoardCoords.yardSlots(color)) {
-      final center = slot.toCenterOffset(c);
+      final center = LudoBoardCoords.rotateGridPos(slot, ccwTurns).toCenterOffset(c);
       canvas.drawCircle(
         center,
         c * 0.56,
@@ -414,6 +466,7 @@ class _LudoBoardPainter extends CustomPainter {
   void _drawCenterHome(Canvas canvas, double c) {
     final rect = Rect.fromLTWH(6 * c, 6 * c, 3 * c, 3 * c);
     final center = rect.center;
+    final corners = LudoBoardCoords.cornerColorsFor(bottomLeftColor);
 
     void tri(Offset a, Offset b, Color col) {
       final p = Path()
@@ -431,10 +484,10 @@ class _LudoBoardPainter extends CustomPainter {
       );
     }
 
-    tri(rect.topLeft, rect.bottomLeft, LudoColor.red.primary);
-    tri(rect.topLeft, rect.topRight, LudoColor.green.primary);
-    tri(rect.topRight, rect.bottomRight, LudoColor.yellow.primary);
-    tri(rect.bottomRight, rect.bottomLeft, LudoColor.blue.primary);
+    tri(rect.topLeft, rect.bottomLeft, corners.topLeft.primary);
+    tri(rect.topLeft, rect.topRight, corners.topRight.primary);
+    tri(rect.topRight, rect.bottomRight, corners.bottomRight.primary);
+    tri(rect.bottomRight, rect.bottomLeft, corners.bottomLeft.primary);
 
     // Center brass jewel medallion
     canvas.drawCircle(
@@ -511,7 +564,7 @@ class _LudoBoardPainter extends CustomPainter {
     final c = v.center;
     final r = v.radius;
     final lift =
-        v.isAnimating ? -r * 0.48 : (v.isSelectable ? -r * 0.16 * pulse : 0.0);
+        v.isAnimating ? v.hopLift : (v.isSelectable ? -r * 0.16 * pulse : 0.0);
 
     // Pulsing selection halo for legal movable tokens
     if (v.isSelectable) {
