@@ -242,9 +242,9 @@ class _OfflineSetupScreenState extends State<OfflineSetupScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(18, 8, 18, 28),
         children: [
-          // Your Colour picker
+          // Player colour picker
           Text(
-            'Your Colour (${widget.session.playerName} • Bottom-Left)',
+            '${widget.session.playerName} (Bottom-Left)',
             style: const TextStyle(
               color: AppTheme.brass,
               fontSize: 13,

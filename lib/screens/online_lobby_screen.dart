@@ -366,6 +366,7 @@ class _OnlineLobbyScreenState extends State<OnlineLobbyScreen> {
                     seats: lobby.seats,
                     myColor: widget.session.myColor,
                     localPeerId: widget.session.localPeerId,
+                    playerName: widget.session.playerName,
                     onPickColor: widget.session.pickLobbyColor,
                   ),
                   const SizedBox(height: 16),

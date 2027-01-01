@@ -8,6 +8,7 @@ class LobbyColorPicker extends StatelessWidget {
   final List<PlayerSeat> seats;
   final LudoColor? myColor;
   final String localPeerId;
+  final String playerName;
   final ValueChanged<LudoColor> onPickColor;
 
   const LobbyColorPicker({
@@ -15,6 +16,7 @@ class LobbyColorPicker extends StatelessWidget {
     required this.seats,
     required this.myColor,
     required this.localPeerId,
+    required this.playerName,
     required this.onPickColor,
   });
 
@@ -23,9 +25,9 @@ class LobbyColorPicker extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text(
-          'Your Colour (Fixed Bottom-Left)',
-          style: TextStyle(
+        Text(
+          '$playerName (Bottom-Left)',
+          style: const TextStyle(
             color: AppTheme.brass,
             fontSize: 13,
             fontWeight: FontWeight.w700,

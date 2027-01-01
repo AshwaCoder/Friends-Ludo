@@ -301,6 +301,7 @@ class _P2pLobbyScreenState extends State<P2pLobbyScreen> {
                     seats: lobby.seats,
                     myColor: widget.session.myColor,
                     localPeerId: widget.session.localPeerId,
+                    playerName: widget.session.playerName,
                     onPickColor: widget.session.pickLobbyColor,
                   ),
                   const SizedBox(height: 16),
