@@ -11,6 +11,8 @@ class LudoBoard extends StatefulWidget {
   final LudoColor? animatingColor;
   final int? animatingTokenId;
   final int? animatingStep;
+  final int? animatingFromStep;
+  final double animatingProgress;
   final TokenShape tokenShape;
   final LudoColor bottomLeftColor;
   final void Function(int tokenId)? onTokenTap;
@@ -22,6 +24,8 @@ class LudoBoard extends StatefulWidget {
     this.animatingColor,
     this.animatingTokenId,
     this.animatingStep,
+    this.animatingFromStep,
+    this.animatingProgress = 0.0,
     this.tokenShape = TokenShape.pawn,
     this.bottomLeftColor = LudoColor.blue,
     this.onTokenTap,
@@ -86,8 +90,31 @@ class _LudoBoardState extends State<LudoBoard>
       final rotatedPos = LudoBoardCoords.rotateGridPos(basePos, ccwTurns);
       var center = rotatedPos.toCenterOffset(cellSize);
       var scale = 1.0;
+      var hopLift = 0.0;
 
-      if (token.step >= 0 && token.step <= 55) {
+      if (isAnimating && widget.animatingFromStep != null) {
+        final fromPos = LudoBoardCoords.rotateGridPos(
+          LudoBoardCoords.positionFor(
+            token.color,
+            token.id,
+            widget.animatingFromStep!,
+          ),
+          ccwTurns,
+        );
+        final t = widget.animatingProgress.clamp(0.0, 1.0);
+        // Smooth ease-in-out glide from previous cell center into target cell center
+        final eased = t < 0.5
+            ? 2 * t * t
+            : 1 - ((-2 * t + 2) * (-2 * t + 2)) / 2;
+        center = Offset.lerp(
+          fromPos.toCenterOffset(cellSize),
+          rotatedPos.toCenterOffset(cellSize),
+          eased,
+        )!;
+        final arc = sin(t * pi);
+        hopLift = -arc * cellSize * 0.44;
+        scale = 1.0 + arc * 0.16;
+      } else if (token.step >= 0 && token.step <= 55) {
         final key = '${basePos.row.round()}_${basePos.col.round()}';
         final stack = grouped[key] ?? const <LudoToken>[];
         if (stack.length > 1) {
@@ -114,6 +141,7 @@ class _LudoBoardState extends State<LudoBoard>
         radius: cellSize * 0.36 * scale,
         isSelectable: isSelectable,
         isAnimating: isAnimating,
+        hopLift: hopLift,
       ));
     }
 
@@ -220,6 +248,7 @@ class _TokenVisual {
   final double radius;
   final bool isSelectable;
   final bool isAnimating;
+  final double hopLift;
 
   const _TokenVisual({
     required this.token,
@@ -227,6 +256,7 @@ class _TokenVisual {
     required this.radius,
     required this.isSelectable,
     required this.isAnimating,
+    this.hopLift = 0.0,
   });
 }
 
@@ -534,7 +564,7 @@ class _LudoBoardPainter extends CustomPainter {
     final c = v.center;
     final r = v.radius;
     final lift =
-        v.isAnimating ? -r * 0.48 : (v.isSelectable ? -r * 0.16 * pulse : 0.0);
+        v.isAnimating ? v.hopLift : (v.isSelectable ? -r * 0.16 * pulse : 0.0);
 
     // Pulsing selection halo for legal movable tokens
     if (v.isSelectable) {

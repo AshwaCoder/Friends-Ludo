@@ -51,6 +51,8 @@ class SessionController extends ChangeNotifier {
   LudoColor? animatingColor;
   int? animatingTokenId;
   int? animatingStep;
+  int? animatingFromStep;
+  double animatingProgress = 0.0;
   bool gameWinHandled = false;
 
   // Chat & floating speech bubbles
@@ -594,6 +596,7 @@ class SessionController extends ChangeNotifier {
     if (incoming.lastDiceValue != null) {
       lastDiceByColor[incoming.currentTurn] = incoming.lastDiceValue!;
     }
+
     if (prev != null &&
         prev.lastDiceValue != incoming.lastDiceValue &&
         incoming.lastDiceValue != null &&
@@ -601,27 +604,43 @@ class SessionController extends ChangeNotifier {
       unawaited(sound.play(GameSound.diceRoll));
       rollingDiceValue = incoming.lastDiceValue!;
     } else if (prev != null && prev.version != incoming.version) {
-      // Detect moved token for subtle step sound
-      var moved = false;
+      // Detect which token moved and animate it cell-by-cell on the previous board!
+      LudoColor? movedColor;
+      int? movedTokenId;
+      int? fromStep;
+      int? toStep;
+      var capturedAny = false;
+
       for (final c in LudoColor.values) {
-        final prevList = prev.tokens[c] ?? const [];
-        final newList = incoming.tokens[c] ?? const [];
+        final prevList = prev.tokens[c] ?? const <LudoToken>[];
+        final newList = incoming.tokens[c] ?? const <LudoToken>[];
         for (var i = 0; i < min(prevList.length, newList.length); i++) {
           if (newList[i].step > prevList[i].step) {
-            moved = true;
-            if (newList[i].step == 56) {
-              unawaited(sound.play(GameSound.tokenHome));
-            } else if (prevList[i].isInYard) {
-              unawaited(sound.play(GameSound.tokenOut));
-            } else {
-              unawaited(sound.play(GameSound.tokenStep));
-            }
-            break;
+            movedColor = c;
+            movedTokenId = newList[i].id;
+            fromStep = prevList[i].step;
+            toStep = newList[i].step;
+          } else if (newList[i].step == -1 && prevList[i].step >= 0) {
+            capturedAny = true;
           }
         }
-        if (moved) break;
       }
-      if (incoming.phase == TurnPhase.gameOver && prev.phase != TurnPhase.gameOver) {
+
+      if (movedColor != null &&
+          movedTokenId != null &&
+          fromStep != null &&
+          toStep != null) {
+        await _animateMove(movedColor, movedTokenId, fromStep, toStep);
+        if (incoming.phase == TurnPhase.gameOver &&
+            prev.phase != TurnPhase.gameOver) {
+          unawaited(sound.play(GameSound.victory));
+        } else if (toStep == 56) {
+          unawaited(sound.play(GameSound.tokenHome));
+        } else if (capturedAny) {
+          unawaited(sound.play(GameSound.capture));
+        }
+      } else if (incoming.phase == TurnPhase.gameOver &&
+          prev.phase != TurnPhase.gameOver) {
         unawaited(sound.play(GameSound.victory));
       }
     }
@@ -656,6 +675,7 @@ class SessionController extends ChangeNotifier {
     await completer.future;
   }
 
+  /// Hops a token ONE cell at a time with a smooth arc glide, landing beat, and wooden step sound.
   Future<void> _animateMove(
     LudoColor color,
     int tokenId,
@@ -667,16 +687,16 @@ class SessionController extends ChangeNotifier {
     animatingTokenId = tokenId;
 
     if (fromStep == -1) {
-      animatingStep = 0;
+      // Single arc hop out of the yard onto the start square
+      await _animateSingleHop(-1, 0, durationMs: 260);
       unawaited(sound.play(GameSound.tokenOut));
-      notifyListeners();
-      await Future.delayed(const Duration(milliseconds: 180));
+      await Future.delayed(const Duration(milliseconds: 70));
     } else {
       for (var step = fromStep + 1; step <= toStep; step++) {
-        animatingStep = step;
-        unawaited(sound.play(GameSound.tokenStep, volume: 0.65));
-        notifyListeners();
-        await Future.delayed(const Duration(milliseconds: 115));
+        await _animateSingleHop(step - 1, step, durationMs: 185);
+        unawaited(sound.play(GameSound.tokenStep, volume: 0.72));
+        // Brief readable beat inside each square so player clearly sees every cell!
+        await Future.delayed(const Duration(milliseconds: 45));
       }
     }
 
@@ -684,6 +704,26 @@ class SessionController extends ChangeNotifier {
     animatingColor = null;
     animatingTokenId = null;
     animatingStep = null;
+    animatingFromStep = null;
+    animatingProgress = 0.0;
+  }
+
+  Future<void> _animateSingleHop(
+    int fromStep,
+    int toStep, {
+    required int durationMs,
+  }) async {
+    animatingFromStep = fromStep;
+    animatingStep = toStep;
+    const frames = 8;
+    final frameMs = max(16, durationMs ~/ frames);
+    for (var i = 1; i <= frames; i++) {
+      animatingProgress = i / frames;
+      notifyListeners();
+      await Future.delayed(Duration(milliseconds: frameMs));
+    }
+    animatingProgress = 1.0;
+    notifyListeners();
   }
 
   void _playOutcomeSound(MoveOutcome outcome) {
@@ -908,6 +948,8 @@ class SessionController extends ChangeNotifier {
     animatingColor = null;
     animatingTokenId = null;
     animatingStep = null;
+    animatingFromStep = null;
+    animatingProgress = 0.0;
     gameWinHandled = false;
     isConnected = false;
     isConnecting = false;

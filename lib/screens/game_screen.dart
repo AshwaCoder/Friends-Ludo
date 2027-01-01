@@ -239,6 +239,8 @@ class GameScreen extends StatelessWidget {
                                 animatingColor: session.animatingColor,
                                 animatingTokenId: session.animatingTokenId,
                                 animatingStep: session.animatingStep,
+                                animatingFromStep: session.animatingFromStep,
+                                animatingProgress: session.animatingProgress,
                                 tokenShape: session.tokenShape,
                                 bottomLeftColor: bottomLeftColor,
                                 onTokenTap: (id) => session.moveToken(id),
