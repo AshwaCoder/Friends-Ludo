@@ -155,5 +155,18 @@ void main() {
       expect(restored.rules.blockadesEnabled, isTrue);
       expect(restored.tokens[LudoColor.red]![0].step, 0);
     });
+
+    test('TokenShape serialization and distinct token shade contrast', () {
+      for (final shape in TokenShape.values) {
+        expect(TokenShape.fromName(shape.name), shape);
+      }
+      expect(TokenShape.fromName('unknown'), TokenShape.pawn);
+
+      for (final color in LudoColor.values) {
+        expect(color.tokenColor, isNot(equals(color.primary)));
+        expect(color.tokenDeep, isNot(equals(color.tokenColor)));
+        expect(color.tokenLight, isNot(equals(color.tokenColor)));
+      }
+    });
   });
 }

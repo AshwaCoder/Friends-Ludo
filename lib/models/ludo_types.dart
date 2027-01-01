@@ -60,6 +60,46 @@ enum LudoColor {
     }
   }
 
+  /// Distinct high-contrast token shade separated from the board square color.
+  Color get tokenColor {
+    switch (this) {
+      case LudoColor.red:
+        return AppTheme.redToken;
+      case LudoColor.green:
+        return AppTheme.greenToken;
+      case LudoColor.yellow:
+        return AppTheme.yellowToken;
+      case LudoColor.blue:
+        return AppTheme.blueToken;
+    }
+  }
+
+  Color get tokenLight {
+    switch (this) {
+      case LudoColor.red:
+        return AppTheme.redTokenLight;
+      case LudoColor.green:
+        return AppTheme.greenTokenLight;
+      case LudoColor.yellow:
+        return AppTheme.yellowTokenLight;
+      case LudoColor.blue:
+        return AppTheme.blueTokenLight;
+    }
+  }
+
+  Color get tokenDeep {
+    switch (this) {
+      case LudoColor.red:
+        return AppTheme.redTokenDeep;
+      case LudoColor.green:
+        return AppTheme.greenTokenDeep;
+      case LudoColor.yellow:
+        return AppTheme.yellowTokenDeep;
+      case LudoColor.blue:
+        return AppTheme.blueTokenDeep;
+    }
+  }
+
   int get startTrackIndex {
     switch (this) {
       case LudoColor.red:
@@ -77,6 +117,40 @@ enum LudoColor {
     return LudoColor.values.firstWhere(
       (c) => c.name == name,
       orElse: () => LudoColor.red,
+    );
+  }
+}
+
+/// Selectable silhouette shapes so tokens stand out clearly on the flat board.
+enum TokenShape {
+  pawn,
+  diamond,
+  shield,
+  star,
+  hexagon,
+  crown;
+
+  String get label {
+    switch (this) {
+      case TokenShape.pawn:
+        return 'Pawn';
+      case TokenShape.diamond:
+        return 'Diamond';
+      case TokenShape.shield:
+        return 'Shield';
+      case TokenShape.star:
+        return 'Star';
+      case TokenShape.hexagon:
+        return 'Hexagon';
+      case TokenShape.crown:
+        return 'Crown';
+    }
+  }
+
+  static TokenShape fromName(String name) {
+    return TokenShape.values.firstWhere(
+      (s) => s.name == name,
+      orElse: () => TokenShape.pawn,
     );
   }
 }

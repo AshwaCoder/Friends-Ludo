@@ -8,6 +8,7 @@ import '../widgets/dice_widget.dart';
 import '../widgets/ludo_board.dart';
 import '../widgets/player_panel.dart';
 import '../widgets/voice_bar.dart';
+import 'stats_rules_sheets.dart';
 
 class GameScreen extends StatelessWidget {
   final SessionController session;
@@ -126,6 +127,19 @@ class GameScreen extends StatelessWidget {
                               ),
                               const Spacer(),
                               IconButton(
+                                tooltip: 'Token shape',
+                                onPressed: () =>
+                                    StatsRulesSheets.showTokenShapes(
+                                  context,
+                                  session,
+                                ),
+                                icon: const Icon(
+                                  Icons.category_rounded,
+                                  color: AppTheme.brass,
+                                  size: 20,
+                                ),
+                              ),
+                              IconButton(
                                 onPressed: session.toggleSound,
                                 icon: Icon(
                                   session.sound.enabled
@@ -189,6 +203,7 @@ class GameScreen extends StatelessWidget {
                                 animatingColor: session.animatingColor,
                                 animatingTokenId: session.animatingTokenId,
                                 animatingStep: session.animatingStep,
+                                tokenShape: session.tokenShape,
                                 onTokenTap: (id) => session.moveToken(id),
                               ),
                             ),

@@ -83,4 +83,44 @@ class MainActivity : FlutterActivity() {
 with open(MAIN_ACTIVITY, "w", encoding="utf-8") as f:
     f.write(main_activity_kt)
 
-print("Android configuration patched successfully.")
+# 4. Install custom Ludo board launcher icons (legacy mipmaps + adaptive icon XML)
+ICON_DIR = "android_config/icons"
+RES_DIR = "android/app/src/main/res"
+
+for density in ("mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"):
+    src = os.path.join(ICON_DIR, f"ic_launcher_{density}.png")
+    dst_dir = os.path.join(RES_DIR, f"mipmap-{density}")
+    if os.path.exists(src):
+        os.makedirs(dst_dir, exist_ok=True)
+        shutil.copy2(src, os.path.join(dst_dir, "ic_launcher.png"))
+        shutil.copy2(src, os.path.join(dst_dir, "ic_launcher_round.png"))
+
+fg_src = os.path.join(ICON_DIR, "ic_launcher_foreground.png")
+if os.path.exists(fg_src):
+    drawable_dir = os.path.join(RES_DIR, "drawable")
+    os.makedirs(drawable_dir, exist_ok=True)
+    shutil.copy2(fg_src, os.path.join(drawable_dir, "ic_launcher_foreground.png"))
+
+    anydpi_dir = os.path.join(RES_DIR, "mipmap-anydpi-v26")
+    os.makedirs(anydpi_dir, exist_ok=True)
+    adaptive_xml = """<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background"/>
+    <foreground android:drawable="@drawable/ic_launcher_foreground"/>
+</adaptive-icon>
+"""
+    with open(os.path.join(anydpi_dir, "ic_launcher.xml"), "w", encoding="utf-8") as f:
+        f.write(adaptive_xml)
+    with open(os.path.join(anydpi_dir, "ic_launcher_round.xml"), "w", encoding="utf-8") as f:
+        f.write(adaptive_xml)
+
+    values_dir = os.path.join(RES_DIR, "values")
+    os.makedirs(values_dir, exist_ok=True)
+    with open(os.path.join(values_dir, "ic_launcher_background.xml"), "w", encoding="utf-8") as f:
+        f.write("""<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#201814</color>
+</resources>
+""")
+
+print("Android configuration and launcher icons patched successfully.")

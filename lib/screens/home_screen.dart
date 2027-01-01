@@ -1,7 +1,10 @@
+import 'dart:math';
 import 'package:flutter/material.dart';
+import '../models/ludo_board_coords.dart';
 import '../models/ludo_types.dart';
 import '../services/session_controller.dart';
 import '../theme/app_theme.dart';
+import '../widgets/token_painter.dart';
 import 'game_screen.dart';
 import 'offline_setup_screen.dart';
 import 'online_lobby_screen.dart';
@@ -130,7 +133,7 @@ class HomeScreen extends StatelessWidget {
                     ),
                     const Spacer(flex: 1),
                     // Emblem & Title
-                    const _LudoEmblem(size: 92),
+                    _LudoEmblem(size: 112, tokenShape: session.tokenShape),
                     const SizedBox(height: 16),
                     const Text(
                       'Friends Ludo',
@@ -363,16 +366,17 @@ class _UtilityButton extends StatelessWidget {
 
 class _LudoEmblem extends StatelessWidget {
   final double size;
-  const _LudoEmblem({required this.size});
+  final TokenShape tokenShape;
+  const _LudoEmblem({required this.size, required this.tokenShape});
 
   @override
   Widget build(BuildContext context) {
     return Container(
       width: size,
       height: size,
-      padding: const EdgeInsets.all(6),
+      padding: const EdgeInsets.all(5),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: BorderRadius.circular(20),
         gradient: const LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
@@ -380,51 +384,129 @@ class _LudoEmblem extends StatelessWidget {
         ),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.5),
-            blurRadius: 20,
+            color: Colors.black.withValues(alpha: 0.55),
+            blurRadius: 22,
             offset: const Offset(0, 8),
           ),
         ],
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(18),
-        child: GridView.count(
-          crossAxisCount: 2,
-          physics: const NeverScrollableScrollPhysics(),
-          padding: EdgeInsets.zero,
-          mainAxisSpacing: 3,
-          crossAxisSpacing: 3,
-          children: LudoColor.values.map((color) {
-            return Container(
-              color: color.primary,
-              alignment: Alignment.center,
-              child: Container(
-                width: size * 0.21,
-                height: size * 0.21,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: AppTheme.ivory,
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.25),
-                      blurRadius: 4,
-                    ),
-                  ],
-                ),
-                alignment: Alignment.center,
-                child: Container(
-                  width: size * 0.13,
-                  height: size * 0.13,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: color.primary,
-                  ),
-                ),
-              ),
-            );
-          }).toList(),
+        borderRadius: BorderRadius.circular(15),
+        child: CustomPaint(
+          size: Size.square(size - 10),
+          painter: _MiniLudoBoardPainter(tokenShape: tokenShape),
         ),
       ),
     );
   }
+}
+
+class _MiniLudoBoardPainter extends CustomPainter {
+  final TokenShape tokenShape;
+  _MiniLudoBoardPainter({required this.tokenShape});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final c = size.width / 15.0;
+    canvas.drawRect(Offset.zero & size, Paint()..color = AppTheme.ivory);
+
+    // Track grid
+    final grid = Paint()
+      ..color = const Color(0xFFCBBEA8)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 0.5;
+    for (final pos in LudoBoardCoords.outerTrack) {
+      canvas.drawRect(Rect.fromLTWH(pos.col * c, pos.row * c, c, c), grid);
+    }
+
+    // Home stretches & start blocks
+    for (final color in LudoColor.values) {
+      for (final pos in LudoBoardCoords.homeStretch[color]!) {
+        canvas.drawRect(
+          Rect.fromLTWH(pos.col * c, pos.row * c, c, c),
+          Paint()..color = color.primary,
+        );
+      }
+      final start = LudoBoardCoords.outerTrack[color.startTrackIndex];
+      final startRect = Rect.fromLTWH(start.col * c, start.row * c, c, c);
+      canvas.drawRect(startRect, Paint()..color = color.primary);
+      _star(canvas, startRect.center, c * 0.34, Colors.white);
+    }
+
+    // Black safe stars
+    for (final idx in LudoBoardCoords.starTrackIndices) {
+      final center = LudoBoardCoords.outerTrack[idx].toCenterOffset(c);
+      _star(canvas, center, c * 0.34, const Color(0xFF161412));
+    }
+
+    // 4 yards
+    for (final color in LudoColor.values) {
+      final (r0, c0) = LudoBoardCoords.yardOrigin(color);
+      final yardRect = Rect.fromLTWH(c0 * c, r0 * c, 6 * c, 6 * c);
+      canvas.drawRect(yardRect, Paint()..color = color.primary);
+      final tray = RRect.fromRectAndRadius(
+        yardRect.deflate(c * 0.9),
+        Radius.circular(c * 0.5),
+      );
+      canvas.drawRRect(tray, Paint()..color = AppTheme.ivory);
+      for (final slot in LudoBoardCoords.yardSlots(color)) {
+        canvas.drawCircle(
+          slot.toCenterOffset(c),
+          c * 0.52,
+          Paint()..color = color.light,
+        );
+      }
+    }
+
+    // Center 4-triangle home
+    final rect = Rect.fromLTWH(6 * c, 6 * c, 3 * c, 3 * c);
+    final mid = rect.center;
+    void tri(Offset a, Offset b, Color col) {
+      final p = Path()
+        ..moveTo(mid.dx, mid.dy)
+        ..lineTo(a.dx, a.dy)
+        ..lineTo(b.dx, b.dy)
+        ..close();
+      canvas.drawPath(p, Paint()..color = col);
+    }
+    tri(rect.topLeft, rect.bottomLeft, LudoColor.red.primary);
+    tri(rect.topLeft, rect.topRight, LudoColor.green.primary);
+    tri(rect.topRight, rect.bottomRight, LudoColor.yellow.primary);
+    tri(rect.bottomRight, rect.bottomLeft, LudoColor.blue.primary);
+
+    // 1 token per player at each player's starting square!
+    for (final color in LudoColor.values) {
+      final startCenter =
+          LudoBoardCoords.outerTrack[color.startTrackIndex].toCenterOffset(c);
+      TokenPainter.drawToken(
+        canvas,
+        center: startCenter,
+        radius: c * 0.62,
+        color: color,
+        shape: tokenShape,
+      );
+    }
+  }
+
+  void _star(Canvas canvas, Offset center, double outerR, Color fill) {
+    const points = 5;
+    final innerR = outerR * 0.45;
+    final path = Path();
+    for (var i = 0; i < points * 2; i++) {
+      final r = i.isEven ? outerR : innerR;
+      final a = (i * pi / points) - pi / 2;
+      final p = Offset(center.dx + cos(a) * r, center.dy + sin(a) * r);
+      if (i == 0) {
+        path.moveTo(p.dx, p.dy);
+      } else {
+        path.lineTo(p.dx, p.dy);
+      }
+    }
+    path.close();
+    canvas.drawPath(path, Paint()..color = fill);
+  }
+
+  @override
+  bool shouldRepaint(covariant _MiniLudoBoardPainter oldDelegate) =>
+      oldDelegate.tokenShape != tokenShape;
 }
