@@ -158,22 +158,39 @@ class _OnlineLobbyScreenState extends State<OnlineLobbyScreen> {
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                   margin: const EdgeInsets.only(bottom: 14),
                   decoration: BoxDecoration(
-                    color: AppTheme.success.withValues(alpha: 0.12),
+                    color: (isInLobby && !widget.session.isConnected
+                            ? AppTheme.warning
+                            : AppTheme.success)
+                        .withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(
-                      color: AppTheme.success.withValues(alpha: 0.4),
+                      color: (isInLobby && !widget.session.isConnected
+                              ? AppTheme.warning
+                              : AppTheme.success)
+                          .withValues(alpha: 0.4),
                     ),
                   ),
                   child: Row(
                     children: [
-                      const Icon(Icons.bolt_rounded,
-                          size: 16, color: AppTheme.success),
+                      Icon(
+                        isInLobby && !widget.session.isConnected
+                            ? Icons.sync_rounded
+                            : Icons.bolt_rounded,
+                        size: 16,
+                        color: isInLobby && !widget.session.isConnected
+                            ? AppTheme.warning
+                            : AppTheme.success,
+                      ),
                       const SizedBox(width: 6),
                       Expanded(
                         child: Text(
-                          widget.session.onlineUseCustomServer
-                              ? 'Custom Relay: ${_serverCtrl.text.trim()}'
-                              : 'Instant Online Ready • No server setup required',
+                          isInLobby
+                              ? (widget.session.isConnected
+                                  ? 'Connected • Ready for friends to join'
+                                  : 'Reconnecting to relay...')
+                              : (widget.session.onlineUseCustomServer
+                                  ? 'Custom Relay: ${_serverCtrl.text.trim()}'
+                                  : 'Instant Online Ready • No server setup required'),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
@@ -250,7 +267,7 @@ class _OnlineLobbyScreenState extends State<OnlineLobbyScreen> {
                           textCapitalization: TextCapitalization.characters,
                           maxLength: 8,
                           decoration: const InputDecoration(
-                            hintText: 'e.g. K7P9M2',
+                            hintText: 'e.g. E7P9M2',
                             counterText: '',
                           ),
                         ),
@@ -259,7 +276,9 @@ class _OnlineLobbyScreenState extends State<OnlineLobbyScreen> {
                           onPressed:
                               widget.session.isConnecting ? null : _joinRoom,
                           icon: const Icon(Icons.login_rounded),
-                          label: const Text('Join Room'),
+                          label: Text(widget.session.isConnecting
+                              ? 'Joining...'
+                              : 'Join Room'),
                         ),
                       ],
                     ),
@@ -293,18 +312,50 @@ class _OnlineLobbyScreenState extends State<OnlineLobbyScreen> {
                             letterSpacing: 3.5,
                           ),
                         ),
+                        const SizedBox(height: 6),
+                        const Text(
+                          'Keep this lobby open while friends join',
+                          style: TextStyle(
+                            color: AppTheme.textSecondary,
+                            fontSize: 11.5,
+                          ),
+                        ),
                         const SizedBox(height: 10),
-                        OutlinedButton.icon(
-                          onPressed: () {
-                            Clipboard.setData(
-                              ClipboardData(text: lobby.roomCode),
-                            );
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(content: Text('Room code copied!')),
-                            );
-                          },
-                          icon: const Icon(Icons.copy_rounded, size: 17),
-                          label: const Text('Copy Code'),
+                        Wrap(
+                          spacing: 10,
+                          runSpacing: 8,
+                          alignment: WrapAlignment.center,
+                          children: [
+                            OutlinedButton.icon(
+                              onPressed: () {
+                                Clipboard.setData(
+                                  ClipboardData(text: lobby.roomCode),
+                                );
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                      content: Text('Room code copied!')),
+                                );
+                              },
+                              icon: const Icon(Icons.copy_rounded, size: 17),
+                              label: const Text('Copy Code'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: () {
+                                Clipboard.setData(
+                                  ClipboardData(
+                                    text:
+                                        'Join my Friends Ludo match! Room Code: ${lobby.roomCode}',
+                                  ),
+                                );
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                      content: Text('Invite message copied!')),
+                                );
+                              },
+                              icon: const Icon(Icons.share_rounded, size: 17),
+                              label: const Text('Copy Invite'),
+                            ),
+                          ],
                         ),
                       ],
                     ),

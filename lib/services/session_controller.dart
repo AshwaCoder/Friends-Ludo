@@ -148,6 +148,13 @@ class SessionController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Wakes up the online connection immediately when returning from background (e.g. WhatsApp).
+  void onAppResumed() {
+    if (_onlineSession != null && !isConnected) {
+      unawaited(_onlineSession!.ensureConnected());
+    }
+  }
+
   // ───────────────────────── OFFLINE MODE ─────────────────────────
 
   void startOfflineGame({
