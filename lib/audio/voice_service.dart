@@ -95,6 +95,8 @@ class VoiceService extends ChangeNotifier {
     }
   }
 
+  bool _missingPlugin = false;
+
   Future<void> init() async {
     if (!_isSupported) {
       _setStatus('Voice chat available on Android devices');
@@ -103,10 +105,12 @@ class VoiceService extends ChangeNotifier {
     try {
       _hasPermission =
           await _channel.invokeMethod<bool>('hasPermission') ?? false;
+      _missingPlugin = false;
       _setStatus(_hasPermission ? null : 'Tap Hold to Talk to allow mic');
     } on MissingPluginException {
       _isSupported = false;
-      _setStatus('Voice hardware unavailable');
+      _missingPlugin = true;
+      _setStatus('Voice plugin unavailable — install latest APK');
     } catch (_) {
       _setStatus(null);
     }
@@ -115,7 +119,11 @@ class VoiceService extends ChangeNotifier {
 
   Future<bool> ensurePermission() async {
     if (!_isSupported) {
-      _setStatus('Voice chat available on Android devices');
+      _setStatus(
+        _missingPlugin
+            ? 'Voice plugin unavailable — install latest APK'
+            : 'Voice chat available on Android devices',
+      );
       notifyListeners();
       return false;
     }
@@ -146,7 +154,11 @@ class VoiceService extends ChangeNotifier {
 
   Future<bool> startSession() async {
     if (!_isSupported) {
-      _setStatus('Voice chat available on Android devices');
+      _setStatus(
+        _missingPlugin
+            ? 'Voice plugin unavailable — install latest APK'
+            : 'Voice chat available on Android devices',
+      );
       notifyListeners();
       return false;
     }
