@@ -9,6 +9,8 @@ class LudoEngine {
   static LudoGameState createNewGame({
     required List<PlayerSeat> seats,
     LudoRules rules = const LudoRules(),
+    int entryFee = 0,
+    int prizePot = 0,
   }) {
     final normalizedSeats = List<PlayerSeat>.generate(4, (i) {
       final color = LudoColor.values[i];
@@ -51,6 +53,8 @@ class LudoEngine {
       sixesRolled: {for (final c in LudoColor.values) c: 0},
       lastEventMessage: '${active.first.name} rolls first!',
       version: 1,
+      entryFee: entryFee,
+      prizePot: prizePot,
     );
   }
 

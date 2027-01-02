@@ -167,7 +167,7 @@ class _P2pLobbyScreenState extends State<P2pLobbyScreen> {
                               size: 46, color: AppTheme.greenPrimary),
                           const SizedBox(height: 10),
                           const Text(
-                            'Turn on Hotspot or connect to the same Wi-Fi, then start hosting. Friends join with zero mobile data!',
+                            'Turn on Hotspot or connect to the same Wi-Fi, then start hosting. Friends join with zero mobile data — no coins involved!',
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               color: AppTheme.textSecondary,
