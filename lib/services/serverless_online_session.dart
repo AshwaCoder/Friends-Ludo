@@ -9,14 +9,21 @@ import 'mqtt_relay.dart';
 
 /// Zero-server instant Online multiplayer using MQTT 3.1.1 over TLS WebSockets.
 ///
-/// Reliability guarantees:
-/// - Room code's 1st letter pins the exact broker (`E`=EMQX, `H`=HiveMQ, `M`=Mosquitto)
-///   so Host and Guest never split onto different brokers.
+/// Reliability & resilience guarantees:
+/// - Room code's 1st letter pins the exact broker (`E`=EMQX, `H`=HiveMQ, `M`=Mosquitto).
 /// - Waits for broker SUBACK before accepting or sending join handshakes.
 /// - Publishes retained room `info` metadata so Guests immediately detect valid rooms.
-/// - Auto-reconnects & re-subscribes seamlessly if Host switches to WhatsApp to share the code.
+/// - **Host migration:** if the host leaves explicitly OR drops silently (no heartbeat for 12s),
+///   the next connected human player automatically takes over hosting without destroying the room!
+/// - **1-minute rejoin grace window:** any dropped player (including a former host!) can rejoin
+///   using the same room code within 60 seconds. If they don't rejoin in time, they are forfeited
+///   and labelled `LOST`.
 class ServerlessOnlineSession {
   static const String _topicPrefix = 'friendsludo/v1/rooms';
+  static const Duration rejoinGraceDuration = Duration(seconds: 60);
+  static const Duration heartbeatInterval = Duration(seconds: 4);
+  static const Duration guestSilentTimeout = Duration(seconds: 14);
+  static const Duration hostSilentTimeout = Duration(seconds: 12);
 
   final MqttWsTransport _transport = MqttWsTransport();
   final String peerId;
@@ -30,8 +37,12 @@ class ServerlessOnlineSession {
 
   final Map<String, String> _peerNames = {};
   final Map<String, LudoColor> _peerColors = {};
+  final Map<String, int> _lastSeenMs = {};
+  Timer? _heartbeatTimer;
+  Timer? _presenceTimer;
   Completer<void>? _joinCompleter;
   bool _sawRoomInfo = false;
+  bool _promotingToHost = false;
 
   void Function(LobbyState lobby)? onLobbyChanged;
   void Function(LudoGameState state)? onGameStateChanged;
@@ -61,7 +72,8 @@ class ServerlessOnlineSession {
   static String _shortClientId(String rolePrefix) {
     final rng = Random();
     const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
-    final rand = List.generate(10, (_) => chars[rng.nextInt(chars.length)]).join();
+    final rand =
+        List.generate(10, (_) => chars[rng.nextInt(chars.length)]).join();
     return 'fl${rolePrefix}_$rand';
   }
 
@@ -73,7 +85,241 @@ class ServerlessOnlineSession {
 
   Future<void> ensureConnected() => _transport.ensureConnected();
 
+  void _touchPeer(String id) {
+    _lastSeenMs[id] = DateTime.now().millisecondsSinceEpoch;
+  }
+
+  void _startPresenceTimers() {
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = Timer.periodic(heartbeatInterval, (_) => _sendHeartbeat());
+
+    _presenceTimer?.cancel();
+    _presenceTimer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => _checkPresenceAndDeadlines(),
+    );
+  }
+
+  void _stopPresenceTimers() {
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = null;
+    _presenceTimer?.cancel();
+    _presenceTimer = null;
+  }
+
+  void _sendHeartbeat() {
+    if (roomCode == null || !isConnected) return;
+    _touchPeer(peerId);
+    _publishRoom(NetEnvelope(
+      type: 'heartbeat',
+      roomCode: roomCode,
+      senderId: peerId,
+      payload: {
+        'role': isHost ? 'host' : 'guest',
+        'name': playerName,
+      },
+    ));
+  }
+
+  void _checkPresenceAndDeadlines() {
+    final currentLobby = lobby;
+    if (currentLobby == null || roomCode == null) return;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+
+    if (isHost) {
+      // 1. Mark silent connected human guests as disconnected with a 60s rejoin deadline
+      if (currentLobby.started && gameState != null) {
+        var lobbyChanged = false;
+        var stateChanged = false;
+        var updatedLobbySeats = List<PlayerSeat>.from(currentLobby.seats);
+        var updatedState = gameState!;
+
+        for (var i = 0; i < updatedState.seats.length; i++) {
+          final seat = updatedState.seats[i];
+          if (seat.kind != PlayerKind.human ||
+              seat.peerId == null ||
+              seat.peerId == peerId ||
+              seat.isForfeited) {
+            continue;
+          }
+          final pid = seat.peerId!;
+          final lastSeen = _lastSeenMs[pid] ?? nowMs;
+          final silentMs = nowMs - lastSeen;
+
+          if (seat.isConnected && silentMs > guestSilentTimeout.inMilliseconds) {
+            final deadline = nowMs + rejoinGraceDuration.inMilliseconds;
+            final newSeat = seat.copyWith(
+              isConnected: false,
+              disconnectDeadlineMs: deadline,
+            );
+            final gSeats = List<PlayerSeat>.from(updatedState.seats);
+            gSeats[i] = newSeat;
+            updatedState = updatedState.copyWith(seats: gSeats);
+            stateChanged = true;
+
+            final lIdx = updatedLobbySeats.indexWhere((s) => s.color == seat.color);
+            if (lIdx >= 0) {
+              updatedLobbySeats[lIdx] = updatedLobbySeats[lIdx].copyWith(
+                isConnected: false,
+                disconnectDeadlineMs: deadline,
+              );
+              lobbyChanged = true;
+            }
+            _emitSystemChat(
+              '${seat.name} disconnected. 60s to rejoin with code $roomCode!',
+            );
+          } else if (!seat.isConnected &&
+              seat.disconnectDeadlineMs != null &&
+              nowMs >= seat.disconnectDeadlineMs! &&
+              updatedState.phase != TurnPhase.gameOver) {
+            updatedState = LudoEngine.forfeitPlayer(
+              updatedState,
+              seat.color,
+              reason: '${seat.name} did not rejoin within 1 min — LOST!',
+            );
+            stateChanged = true;
+
+            final lIdx = updatedLobbySeats.indexWhere((s) => s.color == seat.color);
+            if (lIdx >= 0) {
+              updatedLobbySeats[lIdx] = updatedLobbySeats[lIdx].copyWith(
+                isConnected: false,
+                isForfeited: true,
+                clearDisconnectDeadline: true,
+              );
+              lobbyChanged = true;
+            }
+            _emitSystemChat(
+              '${seat.name} did not rejoin within 1 min — forfeited (LOST).',
+            );
+          }
+        }
+
+        if (lobbyChanged) {
+          lobby = currentLobby.copyWith(seats: updatedLobbySeats);
+          _broadcastLobby();
+        }
+        if (stateChanged) {
+          gameState = updatedState;
+          _broadcastState();
+        }
+      }
+      return;
+    }
+
+    // Guest side: detect silent host drop and deterministically migrate host!
+    if (!_promotingToHost && isConnected) {
+      final hostId = currentLobby.hostId;
+      final lastHostSeen = _lastSeenMs[hostId];
+      if (lastHostSeen != null &&
+          nowMs - lastHostSeen > hostSilentTimeout.inMilliseconds) {
+        final candidateId = _electNextHost(currentLobby, oldHostId: hostId);
+        if (candidateId == peerId) {
+          unawaited(_promoteSelfToHost(oldHostId: hostId));
+        }
+      }
+    }
+  }
+
+  /// Deterministically chooses the next connected human player (seat order Red→Green→Yellow→Blue)
+  /// to take over hosting when the current host leaves or drops.
+  String? _electNextHost(LobbyState currentLobby, {required String oldHostId}) {
+    final seats = gameState?.seats ?? currentLobby.seats;
+    for (final seat in seats) {
+      if (seat.kind == PlayerKind.human &&
+          !seat.isForfeited &&
+          seat.isConnected &&
+          seat.peerId != null &&
+          seat.peerId != oldHostId) {
+        return seat.peerId;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _promoteSelfToHost({
+    required String oldHostId,
+    String? oldHostName,
+  }) async {
+    if (isHost || _promotingToHost || lobby == null || roomCode == null) return;
+    _promotingToHost = true;
+    try {
+      await _transport.subscribeAndWait([_hostTopic]);
+      isHost = true;
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final deadline = nowMs + rejoinGraceDuration.inMilliseconds;
+      final resolvedOldName = oldHostName ??
+          _peerNames[oldHostId] ??
+          lobby!.seats
+              .where((s) => s.peerId == oldHostId)
+              .map((s) => s.name)
+              .firstOrNullSafe ??
+          'Host';
+
+      final started = lobby!.started;
+      final updatedLobbySeats = lobby!.seats.map((s) {
+        if (s.peerId == oldHostId) {
+          if (!started) {
+            return PlayerSeat(
+              color: s.color,
+              name: '${s.color.label} Slot',
+              kind: PlayerKind.empty,
+            );
+          }
+          return s.isForfeited
+              ? s
+              : s.copyWith(
+                  isConnected: false,
+                  disconnectDeadlineMs: s.disconnectDeadlineMs ?? deadline,
+                );
+        }
+        return s;
+      }).toList();
+
+      lobby = lobby!.copyWith(
+        hostId: peerId,
+        seats: updatedLobbySeats,
+      );
+
+      if (gameState != null && started) {
+        final updatedGameSeats = gameState!.seats.map((s) {
+          if (s.peerId == oldHostId && !s.isForfeited) {
+            return s.copyWith(
+              isConnected: false,
+              disconnectDeadlineMs: s.disconnectDeadlineMs ?? deadline,
+            );
+          }
+          return s;
+        }).toList();
+        gameState = gameState!.copyWith(seats: updatedGameSeats);
+      }
+
+      _touchPeer(peerId);
+      _publishRetainedInfo();
+      _publishRoom(NetEnvelope(
+        type: 'host_transfer',
+        roomCode: roomCode,
+        senderId: peerId,
+        payload: {
+          'newHostId': peerId,
+          'oldHostId': oldHostId,
+          'lobby': lobby!.toJson(),
+          if (gameState != null) 'state': gameState!.toJson(),
+        },
+      ));
+      _broadcastLobby();
+      if (gameState != null) _broadcastState();
+      _emitSystemChat(
+        started
+            ? '$resolvedOldName left — $playerName is now host! ($resolvedOldName has 60s to rejoin.)'
+            : '$resolvedOldName left — $playerName is now host!',
+      );
+    } finally {
+      _promotingToHost = false;
+    }
+  }
+
   void _handleReconnected() {
+    _touchPeer(peerId);
     if (isHost && roomCode != null) {
       _publishRetainedInfo();
       if (lobby != null) {
@@ -92,10 +338,9 @@ class ServerlessOnlineSession {
           payload: {'state': gameState!.toJson()},
         ));
       }
-    } else if (!isHost &&
-        roomCode != null &&
-        _joinCompleter != null &&
-        !_joinCompleter!.isCompleted) {
+      _sendHeartbeat();
+    } else if (!isHost && roomCode != null) {
+      // Always re-announce presence on reconnect so host clears any disconnect timer
       _sendJoinRequest();
     }
   }
@@ -132,6 +377,7 @@ class ServerlessOnlineSession {
 
     _peerNames[peerId] = playerName;
     _peerColors[peerId] = LudoColor.red;
+    _touchPeer(peerId);
 
     lobby = LobbyState(
       roomCode: roomCode!,
@@ -140,6 +386,8 @@ class ServerlessOnlineSession {
       rules: const LudoRules(),
     );
     _publishRetainedInfo();
+    _startPresenceTimers();
+    _sendHeartbeat();
     onLobbyChanged?.call(lobby!);
     return roomCode!;
   }
@@ -196,7 +444,7 @@ class ServerlessOnlineSession {
     await _transport.subscribeAndWait([_infoTopic, _roomTopic, _voiceTopic]);
     _sendJoinRequest();
 
-    // Retry join every 1.6s in case Host is briefly switching back from WhatsApp
+    // Retry join every 1.6s in case Host is briefly migrating or switching apps
     final retryTimer = Timer.periodic(const Duration(milliseconds: 1600), (_) {
       if (_joinCompleter != null && !_joinCompleter!.isCompleted) {
         if (isConnected) {
@@ -209,13 +457,15 @@ class ServerlessOnlineSession {
 
     try {
       await _joinCompleter!.future.timeout(const Duration(seconds: 14));
+      _startPresenceTimers();
+      _sendHeartbeat();
     } on TimeoutException {
       final foundRoom = _sawRoomInfo;
       await dispose();
       throw StateError(
         foundRoom
-            ? 'Found room $cleanCode, but the host did not respond yet. Ask the host to switch back to Friends Ludo and keep the lobby open.'
-            : 'Room $cleanCode was not found. Double-check the code and ask the host to create a room (using the latest APK).',
+            ? 'Found room $cleanCode, but the host did not respond yet. Ask the host to switch back to Friends Ludo.'
+            : 'Room $cleanCode was not found. Double-check the code or ask the host to create a room.',
       );
     } finally {
       retryTimer.cancel();
@@ -230,6 +480,8 @@ class ServerlessOnlineSession {
           final info = jsonDecode(raw) as Map<String, dynamic>;
           if (info['roomCode'] == roomCode) {
             _sawRoomInfo = true;
+            final infoHostId = info['hostId'] as String?;
+            if (infoHostId != null) _touchPeer(infoHostId);
           }
         } catch (_) {}
       }
@@ -238,6 +490,9 @@ class ServerlessOnlineSession {
 
     final env = NetEnvelope.tryDecode(raw);
     if (env == null) return;
+    if (env.senderId != null && env.senderId!.isNotEmpty) {
+      _touchPeer(env.senderId!);
+    }
 
     if (topic == _voiceTopic) {
       if (env.senderId != null && env.senderId != peerId) {
@@ -300,14 +555,70 @@ class ServerlessOnlineSession {
     final rawName = (payload['name'] as String?)?.trim();
     final safeName = (rawName == null || rawName.isEmpty) ? 'Friend' : rawName;
     _peerNames[from] = safeName;
+    _touchPeer(from);
 
-    final existingIdx = currentLobby.seats.indexWhere((s) => s.peerId == from);
+    // 1. Exact peerId match (handles normal reconnects AND former host rejoining!)
+    var existingIdx = currentLobby.seats.indexWhere((s) => s.peerId == from);
+
+    // 2. Fallback: match disconnected human seat by exact name (if peerId changed)
+    if (existingIdx < 0 && currentLobby.started) {
+      final lower = safeName.toLowerCase();
+      existingIdx = currentLobby.seats.indexWhere(
+        (s) =>
+            s.kind == PlayerKind.human &&
+            !s.isConnected &&
+            !s.isForfeited &&
+            s.name.trim().toLowerCase() == lower,
+      );
+    }
+
+    var wasRejoin = false;
     if (existingIdx >= 0) {
+      final existing = currentLobby.seats[existingIdx];
+      if (existing.isForfeited) {
+        _publishRoom(NetEnvelope(
+          type: 'error',
+          roomCode: roomCode,
+          senderId: peerId,
+          payload: {
+            'targetPeerId': from,
+            'message':
+                'Your 1-minute rejoin window expired. You forfeited this game (LOST).',
+          },
+        ));
+        return;
+      }
+
+      wasRejoin = !existing.isConnected && currentLobby.started;
       final updated = List<PlayerSeat>.from(currentLobby.seats);
-      updated[existingIdx] =
-          updated[existingIdx].copyWith(isConnected: true, name: safeName);
+      updated[existingIdx] = existing.copyWith(
+        isConnected: true,
+        clearDisconnectDeadline: true,
+        name: safeName,
+        peerId: from,
+      );
       lobby = currentLobby.copyWith(seats: updated);
       _peerColors[from] = updated[existingIdx].color;
+
+      if (gameState != null) {
+        final gSeats = gameState!.seats.map((s) {
+          if (s.color == updated[existingIdx].color) {
+            return s.copyWith(
+              isConnected: true,
+              clearDisconnectDeadline: true,
+              name: safeName,
+              peerId: from,
+            );
+          }
+          return s;
+        }).toList();
+        gameState = gameState!.copyWith(
+          seats: gSeats,
+          lastEventMessage: wasRejoin
+              ? '$safeName rejoined the game!'
+              : gameState!.lastEventMessage,
+        );
+      }
     } else if (!currentLobby.started) {
       final emptyIdx = currentLobby.seats.indexWhere((s) => !s.isActive);
       if (emptyIdx < 0) {
@@ -326,6 +637,8 @@ class ServerlessOnlineSession {
         peerId: from,
         isReady: false,
         isConnected: true,
+        isForfeited: false,
+        clearDisconnectDeadline: true,
       );
       lobby = currentLobby.copyWith(seats: updated);
       _peerColors[from] = updated[emptyIdx].color;
@@ -351,27 +664,22 @@ class ServerlessOnlineSession {
       },
     ));
     _broadcastLobby();
-
-    final sysMsg = ChatMessage(
-      id: 'sys_${DateTime.now().microsecondsSinceEpoch}',
-      senderId: 'system',
-      senderName: 'System',
-      text: '$safeName joined the room!',
-      isSystem: true,
-      timestamp: DateTime.now(),
+    if (gameState != null) _broadcastState();
+    _emitSystemChat(
+      wasRejoin ? '$safeName rejoined the game!' : '$safeName joined the room!',
     );
-    _publishRoom(NetEnvelope(
-      type: 'chat',
-      roomCode: roomCode,
-      senderId: 'system',
-      payload: sysMsg.toJson(),
-    ));
   }
 
   void _hostHandleLeave(String from) {
     final currentLobby = lobby;
     if (currentLobby == null) return;
-    final name = _peerNames[from] ?? 'Friend';
+    final name = _peerNames[from] ??
+        currentLobby.seats
+            .where((s) => s.peerId == from)
+            .map((s) => s.name)
+            .firstOrNullSafe ??
+        'Friend';
+
     if (!currentLobby.started) {
       final updated = currentLobby.seats.map((s) {
         if (s.peerId == from) {
@@ -385,29 +693,40 @@ class ServerlessOnlineSession {
       }).toList();
       lobby = currentLobby.copyWith(seats: updated);
       _broadcastLobby();
+      _emitSystemChat('$name left the room.');
     } else {
-      _updateSeatByPeer(from, (s) => s.copyWith(isConnected: false));
+      final deadline =
+          DateTime.now().millisecondsSinceEpoch + rejoinGraceDuration.inMilliseconds;
+      final updatedLobbySeats = currentLobby.seats.map((s) {
+        if (s.peerId == from && !s.isForfeited) {
+          return s.copyWith(
+            isConnected: false,
+            disconnectDeadlineMs: s.disconnectDeadlineMs ?? deadline,
+          );
+        }
+        return s;
+      }).toList();
+      lobby = currentLobby.copyWith(seats: updatedLobbySeats);
+      _broadcastLobby();
+
       if (gameState != null) {
-        final seats = gameState!.seats
-            .map((s) => s.peerId == from ? s.copyWith(isConnected: false) : s)
-            .toList();
-        gameState = gameState!.copyWith(seats: seats);
+        final seats = gameState!.seats.map((s) {
+          if (s.peerId == from && !s.isForfeited) {
+            return s.copyWith(
+              isConnected: false,
+              disconnectDeadlineMs: s.disconnectDeadlineMs ?? deadline,
+            );
+          }
+          return s;
+        }).toList();
+        gameState = gameState!.copyWith(
+          seats: seats,
+          lastEventMessage: '$name left — 60s to rejoin!',
+        );
         _broadcastState();
       }
+      _emitSystemChat('$name left! 60 seconds to rejoin with code $roomCode.');
     }
-    _publishRoom(NetEnvelope(
-      type: 'chat',
-      roomCode: roomCode,
-      senderId: 'system',
-      payload: ChatMessage(
-        id: 'sys_${DateTime.now().microsecondsSinceEpoch}',
-        senderId: 'system',
-        senderName: 'System',
-        text: '$name left the room.',
-        isSystem: true,
-        timestamp: DateTime.now(),
-      ).toJson(),
-    ));
   }
 
   void _hostSwapColor(String from, LudoColor desired) {
@@ -455,6 +774,41 @@ class ServerlessOnlineSession {
 
   void _handleBroadcast(NetEnvelope env) {
     switch (env.type) {
+      case 'heartbeat':
+        final from = env.senderId;
+        if (from != null && from != peerId) {
+          _touchPeer(from);
+          final name = env.payload['name'] as String?;
+          if (name != null && name.isNotEmpty) _peerNames[from] = name;
+        }
+        break;
+      case 'host_transfer':
+        final newHostId = env.payload['newHostId'] as String?;
+        final oldHostId = env.payload['oldHostId'] as String?;
+        if (env.payload['lobby'] is Map) {
+          lobby = LobbyState.fromJson(
+            Map<String, dynamic>.from(env.payload['lobby'] as Map),
+          );
+          for (final s in lobby!.seats) {
+            if (s.peerId == peerId) myColor = s.color;
+          }
+          onLobbyChanged?.call(lobby!);
+        }
+        if (env.payload['state'] is Map) {
+          gameState = LudoGameState.fromJson(
+            Map<String, dynamic>.from(env.payload['state'] as Map),
+          );
+          onGameStateChanged?.call(gameState!);
+        }
+        if (newHostId == peerId && !isHost) {
+          unawaited(_promoteSelfToHost(
+            oldHostId: oldHostId ?? '',
+          ));
+        } else if (newHostId != null && newHostId != peerId) {
+          isHost = false;
+          _touchPeer(newHostId);
+        }
+        break;
       case 'joined':
         final target = env.payload['targetPeerId'] as String?;
         if (target == peerId) {
@@ -465,6 +819,7 @@ class ServerlessOnlineSession {
             lobby = LobbyState.fromJson(
               Map<String, dynamic>.from(env.payload['lobby'] as Map),
             );
+            _touchPeer(lobby!.hostId);
             onLobbyChanged?.call(lobby!);
           }
           if (env.payload['state'] is Map) {
@@ -485,6 +840,7 @@ class ServerlessOnlineSession {
             Map<String, dynamic>.from(env.payload['lobby'] as Map),
           );
           lobby = incoming;
+          _touchPeer(incoming.hostId);
           for (final s in incoming.seats) {
             if (s.peerId == peerId) myColor = s.color;
           }
@@ -516,6 +872,23 @@ class ServerlessOnlineSession {
         }
         break;
     }
+  }
+
+  void _emitSystemChat(String text) {
+    final msg = ChatMessage(
+      id: 'sys_${DateTime.now().microsecondsSinceEpoch}',
+      senderId: 'system',
+      senderName: 'System',
+      text: text,
+      isSystem: true,
+      timestamp: DateTime.now(),
+    );
+    _publishRoom(NetEnvelope(
+      type: 'chat',
+      roomCode: roomCode,
+      senderId: 'system',
+      payload: msg.toJson(),
+    ));
   }
 
   void toggleBot(LudoColor color, {AiDifficulty difficulty = AiDifficulty.medium}) {
@@ -577,6 +950,10 @@ class ServerlessOnlineSession {
     if (!isHost || lobby == null) return false;
     final activeCount = lobby!.seats.where((s) => s.isActive).length;
     if (activeCount < 2) return false;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    for (final s in lobby!.seats) {
+      if (s.peerId != null) _lastSeenMs[s.peerId!] = nowMs;
+    }
     lobby = lobby!.copyWith(started: true);
     gameState = LudoEngine.createNewGame(
       seats: lobby!.seats,
@@ -617,6 +994,7 @@ class ServerlessOnlineSession {
     final s = gameState;
     if (!isHost || s == null || s.phase != TurnPhase.waitingForRoll) return;
     final seat = s.seatFor(s.currentTurn);
+    if (seat.isForfeited) return;
     if (seat.kind == PlayerKind.human &&
         actorPeerId != null &&
         seat.peerId != actorPeerId) {
@@ -631,6 +1009,7 @@ class ServerlessOnlineSession {
     final s = gameState;
     if (!isHost || s == null || s.phase != TurnPhase.waitingForMove) return;
     final seat = s.seatFor(s.currentTurn);
+    if (seat.isForfeited) return;
     if (seat.kind == PlayerKind.human &&
         actorPeerId != null &&
         seat.peerId != actorPeerId) {
@@ -698,20 +1077,100 @@ class ServerlessOnlineSession {
   }
 
   Future<void> dispose() async {
-    if (isHost && roomCode != null && isConnected) {
-      _clearRetainedInfo();
-    } else if (!isHost && roomCode != null && isConnected) {
-      _publishHost(NetEnvelope(
-        type: 'leave',
-        roomCode: roomCode,
-        senderId: peerId,
-      ));
+    _stopPresenceTimers();
+    if (roomCode != null && isConnected && lobby != null) {
+      if (isHost) {
+        final nextHostId = _electNextHost(lobby!, oldHostId: peerId);
+        if (nextHostId != null) {
+          // Hand off hosting cleanly so the room NEVER dies when the host leaves!
+          final deadline = DateTime.now().millisecondsSinceEpoch +
+              rejoinGraceDuration.inMilliseconds;
+          final started = lobby!.started;
+          final updatedLobbySeats = lobby!.seats.map((s) {
+            if (s.peerId == peerId) {
+              if (!started) {
+                return PlayerSeat(
+                  color: s.color,
+                  name: '${s.color.label} Slot',
+                  kind: PlayerKind.empty,
+                );
+              }
+              return s.isForfeited
+                  ? s
+                  : s.copyWith(
+                      isConnected: false,
+                      disconnectDeadlineMs: s.disconnectDeadlineMs ?? deadline,
+                    );
+            }
+            return s;
+          }).toList();
+          final handoffLobby = lobby!.copyWith(
+            hostId: nextHostId,
+            seats: updatedLobbySeats,
+          );
+          LudoGameState? handoffState = gameState;
+          if (handoffState != null && started) {
+            final gSeats = handoffState.seats.map((s) {
+              if (s.peerId == peerId && !s.isForfeited) {
+                return s.copyWith(
+                  isConnected: false,
+                  disconnectDeadlineMs: s.disconnectDeadlineMs ?? deadline,
+                );
+              }
+              return s;
+            }).toList();
+            handoffState = handoffState.copyWith(
+              seats: gSeats,
+              lastEventMessage: '$playerName left — 60s to rejoin!',
+            );
+          }
+
+          _publishRoom(NetEnvelope(
+            type: 'host_transfer',
+            roomCode: roomCode,
+            senderId: peerId,
+            payload: {
+              'newHostId': nextHostId,
+              'oldHostId': peerId,
+              'lobby': handoffLobby.toJson(),
+              if (handoffState != null) 'state': handoffState.toJson(),
+            },
+          ));
+          _emitSystemChat(
+            started
+                ? '$playerName left — room transferred! 60s to rejoin with code $roomCode.'
+                : '$playerName left — hosting transferred.',
+          );
+          // Give the broker a brief beat to flush the handoff frame before closing WS.
+          await Future<void>.delayed(const Duration(milliseconds: 120));
+        } else {
+          // No other connected human players left — clean up room metadata.
+          _clearRetainedInfo();
+        }
+      } else {
+        _publishHost(NetEnvelope(
+          type: 'leave',
+          roomCode: roomCode,
+          senderId: peerId,
+        ));
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+      }
     }
+
     await _transport.disconnect();
     lobby = null;
     gameState = null;
     _sawRoomInfo = false;
+    _promotingToHost = false;
     _peerNames.clear();
     _peerColors.clear();
+    _lastSeenMs.clear();
+  }
+}
+
+extension _SafeFirstOrNull<T> on Iterable<T> {
+  T? get firstOrNullSafe {
+    final it = iterator;
+    return it.moveNext() ? it.current : null;
   }
 }

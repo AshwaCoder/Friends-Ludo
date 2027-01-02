@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../models/ludo_types.dart';
@@ -18,6 +19,7 @@ class OnlineLobbyScreen extends StatefulWidget {
 class _OnlineLobbyScreenState extends State<OnlineLobbyScreen> {
   late final TextEditingController _serverCtrl;
   final TextEditingController _codeCtrl = TextEditingController();
+  Timer? _rejoinTicker;
   bool _showServerConfig = false;
   bool _navigatedToGame = false;
 
@@ -25,11 +27,21 @@ class _OnlineLobbyScreenState extends State<OnlineLobbyScreen> {
   void initState() {
     super.initState();
     _serverCtrl = TextEditingController(text: widget.session.onlineServerUrl);
+    if (widget.session.canRejoinLastOnlineRoom &&
+        widget.session.lastOnlineRoomCode != null) {
+      _codeCtrl.text = widget.session.lastOnlineRoomCode!;
+    }
+    _rejoinTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && widget.session.lastOnlineRoomCode != null) {
+        setState(() {});
+      }
+    });
     widget.session.addListener(_onSessionChange);
   }
 
   @override
   void dispose() {
+    _rejoinTicker?.cancel();
     widget.session.removeListener(_onSessionChange);
     _serverCtrl.dispose();
     _codeCtrl.dispose();
@@ -205,6 +217,60 @@ class _OnlineLobbyScreenState extends State<OnlineLobbyScreen> {
                   ),
                 ),
                 if (!isInLobby) ...[
+                  if (widget.session.canRejoinLastOnlineRoom) ...[
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      margin: const EdgeInsets.only(bottom: 14),
+                      decoration: BoxDecoration(
+                        color: AppTheme.warning.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: AppTheme.warning.withValues(alpha: 0.65),
+                          width: 1.4,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.replay_rounded,
+                              color: AppTheme.warning, size: 22),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Rejoin ${widget.session.lastOnlineRoomCode}',
+                                  style: const TextStyle(
+                                    color: AppTheme.ivory,
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                Text(
+                                  '${widget.session.lastOnlineRejoinSecondsLeft}s left before forfeit (LOST)',
+                                  style: const TextStyle(
+                                    color: AppTheme.warning,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          ElevatedButton(
+                            onPressed: widget.session.isConnecting
+                                ? null
+                                : () {
+                                    _codeCtrl.text =
+                                        widget.session.lastOnlineRoomCode ?? '';
+                                    _joinRoom();
+                                  },
+                            child: const Text('Rejoin'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   Container(
                     padding: const EdgeInsets.all(18),
                     decoration: BoxDecoration(
@@ -315,7 +381,8 @@ class _OnlineLobbyScreenState extends State<OnlineLobbyScreen> {
                         ),
                         const SizedBox(height: 6),
                         const Text(
-                          'Keep this lobby open while friends join',
+                          'If the host leaves, hosting transfers automatically. Any dropped player has 1 min to rejoin with this code.',
+                          textAlign: TextAlign.center,
                           style: TextStyle(
                             color: AppTheme.textSecondary,
                             fontSize: 11.5,

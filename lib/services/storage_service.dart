@@ -12,8 +12,21 @@ class StorageService {
   static const String _keyTokenShape = 'token_shape';
   static const String _keyUseCustomServer = 'online_use_custom_server';
   static const String _keyPreferredColor = 'preferred_color';
+  static const String _keyLocalPeerId = 'local_peer_id';
 
   static const String defaultRelayUrl = 'wss://your-relay.onrender.com';
+
+  Future<String?> loadLocalPeerId() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getString(_keyLocalPeerId);
+    if (saved == null || saved.trim().isEmpty) return null;
+    return saved.trim();
+  }
+
+  Future<void> saveLocalPeerId(String peerId) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyLocalPeerId, peerId.trim());
+  }
 
   Future<String> loadPlayerName() async {
     final prefs = await SharedPreferences.getInstance();

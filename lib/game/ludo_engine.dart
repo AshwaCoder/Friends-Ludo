@@ -328,7 +328,10 @@ class LudoEngine {
       newlyFinished = color;
     }
 
-    final activeColors = state.activeSeats.map((s) => s.color).toList();
+    final activeColors = state.seats
+        .where((s) => s.isPlaying)
+        .map((s) => s.color)
+        .toList();
     final remaining =
         activeColors.where((c) => !rankings.contains(c)).toList();
 
@@ -410,13 +413,110 @@ class LudoEngine {
     );
   }
 
-  /// Next active player clockwise who has not finished yet.
+  /// Forfeits [color], marking them LOST, clearing unfinished tokens from the board,
+  /// advancing the turn if needed, and ending the game if <= 1 playing seat remains.
+  static LudoGameState forfeitPlayer(
+    LudoGameState state,
+    LudoColor color, {
+    String? reason,
+  }) {
+    final targetSeat = state.seatFor(color);
+    if (!targetSeat.isActive || targetSeat.isForfeited) return state;
+
+    final updatedSeats = state.seats.map((s) {
+      if (s.color == color) {
+        return s.copyWith(
+          isConnected: false,
+          isForfeited: true,
+          clearDisconnectDeadline: true,
+        );
+      }
+      return s;
+    }).toList();
+
+    final updatedTokens = <LudoColor, List<LudoToken>>{
+      for (final e in state.tokens.entries) e.key: List<LudoToken>.from(e.value),
+    };
+    final list = updatedTokens[color] ?? const <LudoToken>[];
+    updatedTokens[color] = list
+        .map((t) => t.isFinished ? t : t.copyWith(step: -1))
+        .toList();
+
+    // Remove from current rankings temporarily so forfeited players are placed at the end (LOST).
+    final finishedNonForfeited = state.rankings
+        .where((c) => c != color && !state.seatFor(c).isForfeited)
+        .toList();
+    final forfeitedList = updatedSeats
+        .where((s) => s.isForfeited)
+        .map((s) => s.color)
+        .toList();
+
+    final stillPlayingUnfinished = updatedSeats
+        .where((s) => s.isPlaying && !finishedNonForfeited.contains(s.color))
+        .map((s) => s.color)
+        .toList();
+
+    var phase = state.phase;
+    var rankings = <LudoColor>[...finishedNonForfeited];
+
+    if (stillPlayingUnfinished.length <= 1 && state.phase != TurnPhase.gameOver) {
+      for (final c in stillPlayingUnfinished) {
+        if (!rankings.contains(c)) rankings.add(c);
+      }
+      for (final c in forfeitedList) {
+        if (!rankings.contains(c)) rankings.add(c);
+      }
+      phase = TurnPhase.gameOver;
+    } else if (state.phase == TurnPhase.gameOver) {
+      rankings = <LudoColor>[...finishedNonForfeited, ...forfeitedList];
+    } else {
+      for (final c in forfeitedList) {
+        if (!rankings.contains(c)) rankings.add(c);
+      }
+    }
+
+    final tempState = state.copyWith(
+      seats: updatedSeats,
+      tokens: updatedTokens,
+      rankings: rankings,
+      phase: phase,
+    );
+
+    final eventMsg = reason ??
+        (phase == TurnPhase.gameOver && rankings.isNotEmpty
+            ? '${targetSeat.name} forfeited (LOST). ${tempState.seatFor(rankings.first).name} wins!'
+            : '${targetSeat.name} did not rejoin — forfeited (LOST).');
+
+    if (phase == TurnPhase.gameOver) {
+      return tempState.copyWith(
+        clearDice: true,
+        consecutiveSixes: 0,
+        lastEventMessage: eventMsg,
+      );
+    }
+
+    if (state.currentTurn == color) {
+      final nextTurn = _nextActiveColor(tempState, color);
+      return tempState.copyWith(
+        currentTurn: nextTurn,
+        phase: TurnPhase.waitingForRoll,
+        clearDice: true,
+        consecutiveSixes: 0,
+        turnNumber: state.turnNumber + 1,
+        lastEventMessage: eventMsg,
+      );
+    }
+
+    return tempState.copyWith(lastEventMessage: eventMsg);
+  }
+
+  /// Next active non-forfeited player clockwise who has not finished yet.
   static LudoColor _nextActiveColor(LudoGameState state, LudoColor from) {
     final startIdx = LudoColor.values.indexOf(from);
     for (var offset = 1; offset <= 4; offset++) {
       final candidate = LudoColor.values[(startIdx + offset) % 4];
       final seat = state.seatFor(candidate);
-      if (seat.isActive && !state.rankings.contains(candidate)) {
+      if (seat.isPlaying && !state.rankings.contains(candidate)) {
         return candidate;
       }
     }

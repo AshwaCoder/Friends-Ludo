@@ -20,7 +20,7 @@ class SessionController extends ChangeNotifier {
   final SoundService sound = SoundService();
   final VoiceService voice = VoiceService();
 
-  late final String localPeerId;
+  late String localPeerId;
   String playerName = 'Player';
   String onlineServerUrl = StorageService.defaultRelayUrl;
   bool onlineUseCustomServer = false;
@@ -28,6 +28,10 @@ class SessionController extends ChangeNotifier {
   LudoColor preferredColor = LudoColor.blue;
   PlayerStats stats = const PlayerStats();
   LudoGameState? savedOfflineGame;
+
+  /// Remembers an active online room left within the last 60s for 1-tap rejoin.
+  String? lastOnlineRoomCode;
+  int? lastOnlineRoomLeftAtMs;
 
   GameMode mode = GameMode.offline;
   bool isHost = true;
@@ -137,11 +141,24 @@ class SessionController extends ChangeNotifier {
   int? get lanJoinPort => _lanHost?.port;
   String? get lanQrPayload => _lanHost?.qrPayload;
 
+  int get lastOnlineRejoinSecondsLeft {
+    final code = lastOnlineRoomCode;
+    final leftAt = lastOnlineRoomLeftAtMs;
+    if (code == null || leftAt == null) return 0;
+    final elapsedMs = DateTime.now().millisecondsSinceEpoch - leftAt;
+    final remainingMs = 60000 - elapsedMs;
+    if (remainingMs <= 0) return 0;
+    return (remainingMs / 1000).ceil();
+  }
+
+  bool get canRejoinLastOnlineRoom =>
+      lastOnlineRoomCode != null && lastOnlineRejoinSecondsLeft > 0;
+
   bool get isMyTurn {
     final s = gameState;
     if (s == null || s.phase == TurnPhase.gameOver) return false;
     final seat = s.seatFor(s.currentTurn);
-    if (seat.kind == PlayerKind.ai) return false;
+    if (seat.kind == PlayerKind.ai || seat.isForfeited) return false;
     if (!isNetworkGame) return true;
     return s.currentTurn == myColor || (isHost && seat.peerId == localPeerId);
   }
@@ -163,6 +180,12 @@ class SessionController extends ChangeNotifier {
   }
 
   Future<void> initialize() async {
+    final savedPeer = await storage.loadLocalPeerId();
+    if (savedPeer != null && savedPeer.isNotEmpty) {
+      localPeerId = savedPeer;
+    } else {
+      await storage.saveLocalPeerId(localPeerId);
+    }
     playerName = await storage.loadPlayerName();
     sound.enabled = await storage.loadSoundEnabled();
     onlineServerUrl = await storage.loadServerUrl();
@@ -446,6 +469,8 @@ class SessionController extends ChangeNotifier {
         await session.joinRoom(cleanCode);
         _onlineSession = session;
         myColor = session.myColor;
+        lastOnlineRoomCode = null;
+        lastOnlineRoomLeftAtMs = null;
         isConnecting = false;
         isConnected = true;
         notifyListeners();
@@ -1099,6 +1124,15 @@ class SessionController extends ChangeNotifier {
         savedOfflineGame = gameState;
         await storage.saveOfflineGame(gameState);
       }
+    } else if (mode == GameMode.online &&
+        gameState != null &&
+        gameState!.phase != TurnPhase.gameOver &&
+        roomCode != null) {
+      lastOnlineRoomCode = roomCode;
+      lastOnlineRoomLeftAtMs = DateTime.now().millisecondsSinceEpoch;
+    } else if (gameState?.phase == TurnPhase.gameOver) {
+      lastOnlineRoomCode = null;
+      lastOnlineRoomLeftAtMs = null;
     }
     await voice.stopSession();
     await _onlineSession?.dispose();
