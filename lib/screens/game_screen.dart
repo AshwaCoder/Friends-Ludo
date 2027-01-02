@@ -211,6 +211,72 @@ class _GameScreenState extends State<GameScreen> {
                                 ),
                               ),
                               const Spacer(),
+                              if (session.mode == GameMode.online &&
+                                  state.prizePot > 0)
+                                Container(
+                                  margin: const EdgeInsets.only(right: 4),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color:
+                                        AppTheme.brass.withValues(alpha: 0.16),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: AppTheme.brass
+                                          .withValues(alpha: 0.55),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(Icons.monetization_on_rounded,
+                                          size: 13,
+                                          color: AppTheme.yellowPrimary),
+                                      const SizedBox(width: 3),
+                                      Text(
+                                        'Pot ${state.prizePot}',
+                                        style: const TextStyle(
+                                          color: AppTheme.ivory,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                )
+                              else if (session.mode == GameMode.offline &&
+                                  session.activeOfflineCpuReward > 0)
+                                Container(
+                                  margin: const EdgeInsets.only(right: 4),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color:
+                                        AppTheme.brass.withValues(alpha: 0.16),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: AppTheme.brass
+                                          .withValues(alpha: 0.55),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(Icons.monetization_on_rounded,
+                                          size: 13,
+                                          color: AppTheme.yellowPrimary),
+                                      const SizedBox(width: 3),
+                                      Text(
+                                        '+${session.activeOfflineCpuReward}',
+                                        style: const TextStyle(
+                                          color: AppTheme.ivory,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
                               IconButton(
                                 tooltip: 'Token shape',
                                 onPressed: () =>
@@ -428,6 +494,55 @@ class _VictoryDialog extends StatelessWidget {
                   fontWeight: FontWeight.w800,
                 ),
               ),
+              if (session.mode != GameMode.lanP2p &&
+                  session.lastCoinDelta != null &&
+                  session.lastCoinDelta != 0) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: (session.lastCoinDelta! > 0
+                            ? AppTheme.yellowPrimary
+                            : AppTheme.danger)
+                        .withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: (session.lastCoinDelta! > 0
+                              ? AppTheme.yellowPrimary
+                              : AppTheme.danger)
+                          .withValues(alpha: 0.6),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.monetization_on_rounded,
+                        size: 18,
+                        color: session.lastCoinDelta! > 0
+                            ? AppTheme.yellowPrimary
+                            : AppTheme.danger,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        session.mode == GameMode.online
+                            ? (session.lastCoinDelta! > 0
+                                ? 'Won ${session.lastCoinPayout} Coins! (+${session.lastCoinDelta} net)'
+                                : '${session.lastCoinDelta} Coins')
+                            : '+${session.lastCoinPayout} Coins vs CPU!',
+                        style: TextStyle(
+                          color: session.lastCoinDelta! > 0
+                              ? AppTheme.ivory
+                              : AppTheme.danger,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               const SizedBox(height: 14),
               ...state.rankings.asMap().entries.map((e) {
                 final rank = e.key + 1;

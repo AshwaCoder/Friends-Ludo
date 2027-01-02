@@ -132,4 +132,31 @@ class StorageService {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_keyPreferredColor, color.name);
   }
+
+  static const String _keyCoins = 'ludo_coins';
+  static const String _keyLastPaidGameKey = 'last_paid_online_game_key';
+
+  Future<int> loadCoins({int defaultBalance = 500}) async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getInt(_keyCoins) ?? defaultBalance;
+  }
+
+  Future<void> saveCoins(int coins) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_keyCoins, coins < 0 ? 0 : coins);
+  }
+
+  Future<String?> loadLastPaidGameKey() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_keyLastPaidGameKey);
+  }
+
+  Future<void> saveLastPaidGameKey(String? key) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (key == null || key.isEmpty) {
+      await prefs.remove(_keyLastPaidGameKey);
+    } else {
+      await prefs.setString(_keyLastPaidGameKey, key);
+    }
+  }
 }

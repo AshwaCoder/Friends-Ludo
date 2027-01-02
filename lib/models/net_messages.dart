@@ -46,6 +46,8 @@ class LobbyState {
   final List<PlayerSeat> seats;
   final LudoRules rules;
   final bool started;
+  /// Coin stake per player for online betting rooms (0 = free / P2P).
+  final int entryFee;
 
   const LobbyState({
     required this.roomCode,
@@ -54,6 +56,7 @@ class LobbyState {
     required this.seats,
     required this.rules,
     this.started = false,
+    this.entryFee = 0,
   });
 
   LobbyState copyWith({
@@ -63,6 +66,7 @@ class LobbyState {
     List<PlayerSeat>? seats,
     LudoRules? rules,
     bool? started,
+    int? entryFee,
   }) {
     return LobbyState(
       roomCode: roomCode ?? this.roomCode,
@@ -71,6 +75,7 @@ class LobbyState {
       seats: seats ?? this.seats,
       rules: rules ?? this.rules,
       started: started ?? this.started,
+      entryFee: entryFee ?? this.entryFee,
     );
   }
 
@@ -81,6 +86,7 @@ class LobbyState {
         'seats': seats.map((s) => s.toJson()).toList(),
         'rules': rules.toJson(),
         'started': started,
+        'entryFee': entryFee,
       };
 
   factory LobbyState.fromJson(Map<String, dynamic> json) => LobbyState(
@@ -94,5 +100,6 @@ class LobbyState {
           Map<String, dynamic>.from(json['rules'] as Map? ?? {}),
         ),
         started: json['started'] as bool? ?? false,
+        entryFee: (json['entryFee'] as num?)?.toInt() ?? 0,
       );
 }

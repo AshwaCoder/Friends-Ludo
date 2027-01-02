@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math';
 import '../game/ludo_engine.dart';
 import '../models/chat_message.dart';
+import '../models/coin_rules.dart';
 import '../models/ludo_types.dart';
 import '../models/net_messages.dart';
 import 'mqtt_relay.dart';
@@ -384,6 +385,7 @@ class ServerlessOnlineSession {
       hostId: peerId,
       seats: seats,
       rules: const LudoRules(),
+      entryFee: CoinRules.defaultOnlineStake,
     );
     _publishRetainedInfo();
     _startPresenceTimers();
@@ -920,6 +922,13 @@ class ServerlessOnlineSession {
     _broadcastLobby();
   }
 
+  void updateEntryFee(int entryFee) {
+    if (!isHost || lobby == null || lobby!.started) return;
+    final sanitized = entryFee < 0 ? 0 : entryFee;
+    lobby = lobby!.copyWith(entryFee: sanitized);
+    _broadcastLobby();
+  }
+
   void sendReady(bool ready) {
     if (isHost) {
       _updateSeatByPeer(peerId, (s) => s.copyWith(isReady: ready));
@@ -954,10 +963,17 @@ class ServerlessOnlineSession {
     for (final s in lobby!.seats) {
       if (s.peerId != null) _lastSeenMs[s.peerId!] = nowMs;
     }
+    final fee = lobby!.entryFee;
+    final pot = CoinRules.winnerPrizeFor(
+      entryFee: fee,
+      playerCount: activeCount,
+    );
     lobby = lobby!.copyWith(started: true);
     gameState = LudoEngine.createNewGame(
       seats: lobby!.seats,
       rules: lobby!.rules,
+      entryFee: fee,
+      prizePot: pot,
     );
     _publishRetainedInfo();
     _broadcastLobby();

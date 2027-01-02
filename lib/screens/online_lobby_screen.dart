@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../models/coin_rules.dart';
 import '../models/ludo_types.dart';
 import '../services/session_controller.dart';
 import '../theme/app_theme.dart';
@@ -563,13 +564,129 @@ class _OnlineLobbyScreenState extends State<OnlineLobbyScreen> {
                     );
                   }),
                   const SizedBox(height: 16),
+                  Builder(builder: (context) {
+                    final activeCount =
+                        lobby.seats.where((s) => s.isActive).length;
+                    final potCount = activeCount < 2 ? 2 : activeCount;
+                    final prize = CoinRules.winnerPrizeFor(
+                      entryFee: lobby.entryFee,
+                      playerCount: potCount,
+                    );
+                    final canAfford = widget.session
+                        .canAffordOnlineEntryFee(lobby.entryFee);
+                    return Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: AppTheme.surface,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: AppTheme.brass.withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(Icons.monetization_on_rounded,
+                                  size: 18, color: AppTheme.yellowPrimary),
+                              const SizedBox(width: 6),
+                              const Text(
+                                'Table Stake',
+                                style: TextStyle(
+                                  color: AppTheme.ivory,
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              const Spacer(),
+                              Text(
+                                'Balance: ${widget.session.coins}',
+                                style: TextStyle(
+                                  color: canAfford
+                                      ? AppTheme.brass
+                                      : AppTheme.danger,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (widget.session.isHost &&
+                              !widget.session.onlineUseCustomServer) ...[
+                            const SizedBox(height: 10),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: CoinRules.onlineStakeOptions.map((fee) {
+                                final selected = lobby.entryFee == fee;
+                                return ChoiceChip(
+                                  selected: selected,
+                                  showCheckmark: false,
+                                  selectedColor: AppTheme.brass,
+                                  backgroundColor: AppTheme.bgMid,
+                                  side: BorderSide(
+                                    color: selected
+                                        ? AppTheme.brass
+                                        : AppTheme.borderSubtle,
+                                  ),
+                                  label: Text(
+                                    fee == 0 ? 'Free' : '$fee',
+                                    style: TextStyle(
+                                      color: selected
+                                          ? AppTheme.bgDark
+                                          : AppTheme.textPrimary,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                  onSelected: (_) =>
+                                      widget.session.updateLobbyEntryFee(fee),
+                                );
+                              }).toList(),
+                            ),
+                          ],
+                          const SizedBox(height: 8),
+                          Text(
+                            lobby.entryFee <= 0
+                                ? 'Free game — no coins staked.'
+                                : '$potCount × ${lobby.entryFee} = ${potCount * lobby.entryFee} → Winner keeps $prize coins!',
+                            style: const TextStyle(
+                              color: AppTheme.brass,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          if (!canAfford) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              'Need ${lobby.entryFee} coins to join. Win Offline vs CPU (+100/+200/+300) or switch stake to Free!',
+                              style: const TextStyle(
+                                color: AppTheme.danger,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    );
+                  }),
+                  const SizedBox(height: 14),
                   if (widget.session.isHost)
                     ElevatedButton.icon(
-                      onPressed: lobby.seats.where((s) => s.isActive).length >= 2
+                      onPressed: lobby.seats.where((s) => s.isActive).length >=
+                                  2 &&
+                              widget.session
+                                  .canAffordOnlineEntryFee(lobby.entryFee)
                           ? () => widget.session.startNetworkGame()
                           : null,
                       icon: const Icon(Icons.play_arrow_rounded),
-                      label: const Text('Start Online Game'),
+                      label: Text(
+                        lobby.entryFee > 0
+                            ? 'Start Game (${lobby.entryFee} Coins)'
+                            : 'Start Online Game',
+                      ),
                     )
                   else
                     const Center(

@@ -485,6 +485,8 @@ class LudoGameState {
   final Map<LudoColor, int> sixesRolled;
   final String? lastEventMessage;
   final int version;
+  final int entryFee;
+  final int prizePot;
 
   const LudoGameState({
     required this.seats,
@@ -503,6 +505,8 @@ class LudoGameState {
     this.sixesRolled = const {},
     this.lastEventMessage,
     this.version = 0,
+    this.entryFee = 0,
+    this.prizePot = 0,
   });
 
   List<PlayerSeat> get activeSeats => seats.where((s) => s.isActive).toList();
@@ -551,6 +555,8 @@ class LudoGameState {
     String? lastEventMessage,
     bool clearEvent = false,
     int? version,
+    int? entryFee,
+    int? prizePot,
   }) {
     return LudoGameState(
       seats: seats ?? this.seats,
@@ -570,6 +576,8 @@ class LudoGameState {
       lastEventMessage:
           clearEvent ? null : (lastEventMessage ?? this.lastEventMessage),
       version: version ?? (this.version + 1),
+      entryFee: entryFee ?? this.entryFee,
+      prizePot: prizePot ?? this.prizePot,
     );
   }
 
@@ -595,6 +603,8 @@ class LudoGameState {
         },
         'lastEventMessage': lastEventMessage,
         'version': version,
+        'entryFee': entryFee,
+        'prizePot': prizePot,
       };
 
   factory LudoGameState.fromJson(Map<String, dynamic> json) {
@@ -638,6 +648,8 @@ class LudoGameState {
       sixesRolled: sixesMap,
       lastEventMessage: json['lastEventMessage'] as String?,
       version: json['version'] as int? ?? 0,
+      entryFee: (json['entryFee'] as num?)?.toInt() ?? 0,
+      prizePot: (json['prizePot'] as num?)?.toInt() ?? 0,
     );
   }
 }

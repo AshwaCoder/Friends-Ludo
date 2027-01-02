@@ -109,6 +109,45 @@ class HomeScreen extends StatelessWidget {
                             ),
                           ),
                         ),
+                        const SizedBox(width: 8),
+                        // Ludo Coins badge
+                        InkWell(
+                          onTap: () => StatsRulesSheets.showCoinInfo(
+                            context,
+                            coins: session.coins,
+                          ),
+                          borderRadius: BorderRadius.circular(20),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 7),
+                            decoration: BoxDecoration(
+                              color: AppTheme.brass.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(
+                                color: AppTheme.brass.withValues(alpha: 0.6),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.monetization_on_rounded,
+                                  size: 16,
+                                  color: AppTheme.yellowPrimary,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  '${session.coins}',
+                                  style: const TextStyle(
+                                    color: AppTheme.ivory,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                         const Spacer(),
                         IconButton(
                           onPressed: session.toggleSound,
@@ -182,7 +221,7 @@ class HomeScreen extends StatelessWidget {
                       icon: Icons.people_alt_rounded,
                       iconColor: AppTheme.yellowPrimary,
                       title: 'Play Offline',
-                      subtitle: 'Pass & Play (2–4 friends) or smart AI bots',
+                      subtitle: 'Earn 100 / 200 / 300 coins vs CPU or Pass & Play',
                       onTap: () => Navigator.of(context).push(
                         MaterialPageRoute<void>(
                           builder: (_) => OfflineSetupScreen(session: session),
@@ -194,7 +233,7 @@ class HomeScreen extends StatelessWidget {
                       icon: Icons.wifi_tethering_rounded,
                       iconColor: AppTheme.greenPrimary,
                       title: 'P2P Nearby (No Internet)',
-                      subtitle: 'Host on Hotspot/Wi-Fi • QR join • live voice',
+                      subtitle: 'No coins • Hotspot/Wi-Fi • live voice',
                       onTap: () => Navigator.of(context).push(
                         MaterialPageRoute<void>(
                           builder: (_) => P2pLobbyScreen(session: session),
@@ -206,7 +245,7 @@ class HomeScreen extends StatelessWidget {
                       icon: Icons.public_rounded,
                       iconColor: AppTheme.bluePrimary,
                       title: 'Play Online',
-                      subtitle: 'Create or join room codes with voice & chat',
+                      subtitle: 'Bet coins with friends • voice & 1-min rejoin',
                       onTap: () => Navigator.of(context).push(
                         MaterialPageRoute<void>(
                           builder: (_) => OnlineLobbyScreen(session: session),
@@ -224,6 +263,7 @@ class HomeScreen extends StatelessWidget {
                           onTap: () => StatsRulesSheets.showStats(
                             context,
                             session.stats,
+                            coins: session.coins,
                           ),
                         ),
                         const SizedBox(width: 14),
