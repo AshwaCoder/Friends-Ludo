@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import '../models/coin_rules.dart';
 import '../models/ludo_types.dart';
 import '../services/session_controller.dart';
 import '../theme/app_theme.dart';
@@ -540,54 +539,19 @@ class _OfflineSetupScreenState extends State<OfflineSetupScreen> {
           }),
           const SizedBox(height: 14),
           // Bot Difficulty
-          Row(
-            children: [
-              const Text(
-                'AI Difficulty',
-                style: TextStyle(
-                  color: AppTheme.brass,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.5,
-                ),
-              ),
-              const Spacer(),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: AppTheme.brass.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: AppTheme.brass.withValues(alpha: 0.45),
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.monetization_on_rounded,
-                        size: 13, color: AppTheme.yellowPrimary),
-                    const SizedBox(width: 4),
-                    Text(
-                      _seats.any((s) => s.kind == PlayerKind.ai)
-                          ? 'Win +${CoinRules.cpuRewardFor(_difficulty)}'
-                          : 'Pass & Play',
-                      style: const TextStyle(
-                        color: AppTheme.ivory,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+          const Text(
+            'AI Difficulty',
+            style: TextStyle(
+              color: AppTheme.brass,
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.5,
+            ),
           ),
           const SizedBox(height: 8),
           Row(
             children: AiDifficulty.values.map((d) {
               final selected = _difficulty == d;
-              final reward = CoinRules.cpuRewardFor(d);
               return Expanded(
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -600,29 +564,14 @@ class _OfflineSetupScreenState extends State<OfflineSetupScreen> {
                       color: selected ? AppTheme.brass : AppTheme.borderSubtle,
                     ),
                     label: Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            d.label,
-                            style: TextStyle(
-                              color: selected
-                                  ? AppTheme.bgDark
-                                  : AppTheme.textPrimary,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          Text(
-                            '+$reward',
-                            style: TextStyle(
-                              color: selected
-                                  ? AppTheme.bgDark.withValues(alpha: 0.85)
-                                  : AppTheme.yellowPrimary,
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ],
+                      child: Text(
+                        d.label,
+                        style: TextStyle(
+                          color: selected
+                              ? AppTheme.bgDark
+                              : AppTheme.textPrimary,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
                     onSelected: (_) => setState(() => _difficulty = d),

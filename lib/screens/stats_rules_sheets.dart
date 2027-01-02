@@ -6,11 +6,7 @@ import '../theme/app_theme.dart';
 import '../widgets/token_painter.dart';
 
 class StatsRulesSheets {
-  static Future<void> showStats(
-    BuildContext context,
-    PlayerStats stats, {
-    int? coins,
-  }) {
+  static Future<void> showStats(BuildContext context, PlayerStats stats) {
     return showModalBottomSheet<void>(
       context: context,
       backgroundColor: AppTheme.bgMid,
@@ -23,48 +19,13 @@ class StatsRulesSheets {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                const Text(
-                  'Career Stats',
-                  style: TextStyle(
-                    color: AppTheme.ivory,
-                    fontSize: 20,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                const Spacer(),
-                if (coins != null)
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 10, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: AppTheme.brass.withValues(alpha: 0.16),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: AppTheme.brass.withValues(alpha: 0.6),
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(
-                          Icons.monetization_on_rounded,
-                          size: 16,
-                          color: AppTheme.yellowPrimary,
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          '$coins',
-                          style: const TextStyle(
-                            color: AppTheme.ivory,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-              ],
+            const Text(
+              'Career Stats',
+              style: TextStyle(
+                color: AppTheme.ivory,
+                fontSize: 20,
+                fontWeight: FontWeight.w800,
+              ),
             ),
             const SizedBox(height: 16),
             GridView.count(
@@ -82,59 +43,6 @@ class StatsRulesSheets {
                 _StatTile('Captures', '${stats.capturesMade}'),
                 _StatTile('Sixes Rolled', '${stats.sixesRolled}'),
               ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  static Future<void> showCoinInfo(
-    BuildContext context, {
-    required int coins,
-  }) {
-    return showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: AppTheme.bgMid,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (_) => Padding(
-        padding: const EdgeInsets.fromLTRB(22, 18, 22, 28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(
-                  Icons.monetization_on_rounded,
-                  color: AppTheme.yellowPrimary,
-                  size: 26,
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  '$coins Ludo Coins',
-                  style: const TextStyle(
-                    color: AppTheme.ivory,
-                    fontSize: 20,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            const _RuleRow(
-              'Online Betting',
-              'Bet equal coins (50, 100, 250, or 500 each). Winner keeps 95% of the pot — e.g. 2 × 100 = 200 → winner keeps 190!',
-            ),
-            const _RuleRow(
-              'Offline vs CPU Rewards',
-              'Play against AI bots to earn free coins: Easy (+100), Smart (+200), Master (+300).',
-            ),
-            const _RuleRow(
-              'P2P Nearby',
-              'Zero coins are involved in P2P games — pure friendly play!',
             ),
           ],
         ),
