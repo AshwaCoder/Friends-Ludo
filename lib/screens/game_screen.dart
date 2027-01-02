@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import '../models/ludo_board_coords.dart';
 import '../models/ludo_types.dart';
@@ -12,21 +13,53 @@ import '../widgets/player_panel.dart';
 import '../widgets/voice_bar.dart';
 import 'stats_rules_sheets.dart';
 
-class GameScreen extends StatelessWidget {
+class GameScreen extends StatefulWidget {
   final SessionController session;
 
   const GameScreen({super.key, required this.session});
 
+  @override
+  State<GameScreen> createState() => _GameScreenState();
+}
+
+class _GameScreenState extends State<GameScreen> {
+  Timer? _countdownTicker;
+
+  SessionController get session => widget.session;
+
+  @override
+  void initState() {
+    super.initState();
+    _countdownTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      final state = session.gameState;
+      if (state == null) return;
+      final hasPendingRejoin = state.seats.any(
+        (s) => !s.isConnected && !s.isForfeited && s.disconnectDeadlineMs != null,
+      );
+      if (hasPendingRejoin) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _countdownTicker?.cancel();
+    super.dispose();
+  }
+
   Future<bool> _confirmLeave(BuildContext context) async {
+    final code = session.roomCode;
     final result = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: AppTheme.surface,
         title: const Text('Leave Game?'),
         content: Text(
-          session.isNetworkGame
-              ? 'You will disconnect from this room and voice chat.'
-              : 'Your offline game is auto-saved so you can resume anytime.',
+          session.mode == GameMode.online && code != null
+              ? 'The game continues for everyone else. You have 1 minute to rejoin with room code $code — otherwise your play is forfeited (LOST).'
+              : (session.isNetworkGame
+                  ? 'You will disconnect from this room and voice chat.'
+                  : 'Your offline game is auto-saved so you can resume anytime.'),
         ),
         actions: [
           TextButton(
@@ -58,7 +91,7 @@ class GameScreen extends StatelessWidget {
       return const SizedBox(height: 54);
     }
 
-    final isTurn = state.currentTurn == color && !isGameOver;
+    final isTurn = state.currentTurn == color && !isGameOver && !seat.isForfeited;
     final resolvedLocal = session.resolveLocalUserColor(state);
     final isLocalSeat = resolvedLocal == color && seat.kind == PlayerKind.human;
     final canRollHere = isTurn && session.canRollDice;
@@ -79,7 +112,7 @@ class GameScreen extends StatelessWidget {
 
     final dice = AnimatedOpacity(
       duration: const Duration(milliseconds: 180),
-      opacity: isTurn ? 1.0 : 0.42,
+      opacity: seat.isForfeited ? 0.2 : (isTurn ? 1.0 : 0.42),
       child: DiceWidget(
         value: diceValue,
         accentColor: color.primary,
@@ -404,33 +437,66 @@ class _VictoryDialog extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(vertical: 4),
                   child: Row(
                     children: [
-                      Text(
-                        '#$rank',
-                        style: const TextStyle(
-                          color: AppTheme.brass,
-                          fontWeight: FontWeight.w800,
-                          fontSize: 15,
+                      if (seat.isForfeited)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: AppTheme.danger.withValues(alpha: 0.22),
+                            borderRadius: BorderRadius.circular(5),
+                            border: Border.all(
+                              color: AppTheme.danger.withValues(alpha: 0.7),
+                            ),
+                          ),
+                          child: const Text(
+                            'LOST',
+                            style: TextStyle(
+                              color: AppTheme.danger,
+                              fontWeight: FontWeight.w900,
+                              fontSize: 10.5,
+                              letterSpacing: 0.4,
+                            ),
+                          ),
+                        )
+                      else
+                        Text(
+                          '#$rank',
+                          style: const TextStyle(
+                            color: AppTheme.brass,
+                            fontWeight: FontWeight.w800,
+                            fontSize: 15,
+                          ),
                         ),
-                      ),
                       const SizedBox(width: 10),
                       CircleAvatar(
                         radius: 8,
-                        backgroundColor: color.primary,
+                        backgroundColor: seat.isForfeited
+                            ? AppTheme.danger.withValues(alpha: 0.65)
+                            : color.primary,
                       ),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
                           seat.name,
-                          style: const TextStyle(
-                            color: AppTheme.textPrimary,
+                          style: TextStyle(
+                            color: seat.isForfeited
+                                ? AppTheme.textSecondary
+                                : AppTheme.textPrimary,
+                            decoration: seat.isForfeited
+                                ? TextDecoration.lineThrough
+                                : null,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
                       ),
                       Text(
-                        '${state.capturesFor(color)} caps',
-                        style: const TextStyle(
-                          color: AppTheme.textSecondary,
+                        seat.isForfeited
+                            ? 'Forfeited'
+                            : '${state.capturesFor(color)} caps',
+                        style: TextStyle(
+                          color: seat.isForfeited
+                              ? AppTheme.danger
+                              : AppTheme.textSecondary,
                           fontSize: 12,
                         ),
                       ),

@@ -284,6 +284,9 @@ class PlayerSeat {
   final String? peerId;
   final bool isReady;
   final bool isConnected;
+  final bool isForfeited;
+  /// UTC epoch milliseconds when a dropped player's 1-minute rejoin window expires.
+  final int? disconnectDeadlineMs;
 
   const PlayerSeat({
     required this.color,
@@ -293,9 +296,21 @@ class PlayerSeat {
     this.peerId,
     this.isReady = false,
     this.isConnected = true,
+    this.isForfeited = false,
+    this.disconnectDeadlineMs,
   });
 
   bool get isActive => kind != PlayerKind.empty;
+  bool get isPlaying => isActive && !isForfeited;
+
+  int? remainingRejoinSeconds([int? nowMs]) {
+    final deadline = disconnectDeadlineMs;
+    if (isConnected || isForfeited || deadline == null) return null;
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    final diffMs = deadline - now;
+    if (diffMs <= 0) return 0;
+    return (diffMs / 1000).ceil();
+  }
 
   PlayerSeat copyWith({
     LudoColor? color,
@@ -306,6 +321,9 @@ class PlayerSeat {
     bool clearPeerId = false,
     bool? isReady,
     bool? isConnected,
+    bool? isForfeited,
+    int? disconnectDeadlineMs,
+    bool clearDisconnectDeadline = false,
   }) {
     return PlayerSeat(
       color: color ?? this.color,
@@ -315,6 +333,10 @@ class PlayerSeat {
       peerId: clearPeerId ? null : (peerId ?? this.peerId),
       isReady: isReady ?? this.isReady,
       isConnected: isConnected ?? this.isConnected,
+      isForfeited: isForfeited ?? this.isForfeited,
+      disconnectDeadlineMs: clearDisconnectDeadline
+          ? null
+          : (disconnectDeadlineMs ?? this.disconnectDeadlineMs),
     );
   }
 
@@ -326,6 +348,8 @@ class PlayerSeat {
         'peerId': peerId,
         'isReady': isReady,
         'isConnected': isConnected,
+        'isForfeited': isForfeited,
+        'disconnectDeadlineMs': disconnectDeadlineMs,
       };
 
   factory PlayerSeat.fromJson(Map<String, dynamic> json) => PlayerSeat(
@@ -337,6 +361,8 @@ class PlayerSeat {
         peerId: json['peerId'] as String?,
         isReady: json['isReady'] as bool? ?? false,
         isConnected: json['isConnected'] as bool? ?? true,
+        isForfeited: json['isForfeited'] as bool? ?? false,
+        disconnectDeadlineMs: (json['disconnectDeadlineMs'] as num?)?.toInt(),
       );
 }
 
