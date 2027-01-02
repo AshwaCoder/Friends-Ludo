@@ -6,7 +6,6 @@ import '../audio/voice_service.dart';
 import '../game/ludo_ai.dart';
 import '../game/ludo_engine.dart';
 import '../models/chat_message.dart';
-import '../models/coin_rules.dart';
 import '../models/emoji_pop.dart';
 import '../models/ludo_types.dart';
 import '../models/net_messages.dart';
@@ -29,12 +28,6 @@ class SessionController extends ChangeNotifier {
   LudoColor preferredColor = LudoColor.blue;
   PlayerStats stats = const PlayerStats();
   LudoGameState? savedOfflineGame;
-
-  // Ludo Coins (Online betting & Offline CPU rewards; NEVER used in P2P)
-  int coins = CoinRules.startingCoins;
-  String? lastPaidGameKey;
-  int? lastCoinPayout;
-  int? lastCoinDelta;
 
   /// Remembers an active online room left within the last 60s for 1-tap rejoin.
   String? lastOnlineRoomCode;
@@ -200,8 +193,6 @@ class SessionController extends ChangeNotifier {
     tokenShape = await storage.loadTokenShape();
     preferredColor = await storage.loadPreferredColor();
     stats = await storage.loadStats();
-    coins = await storage.loadCoins(defaultBalance: CoinRules.startingCoins);
-    lastPaidGameKey = await storage.loadLastPaidGameKey();
     savedOfflineGame = await storage.loadSavedOfflineGame();
     await voice.init();
     notifyListeners();
@@ -602,16 +593,6 @@ class SessionController extends ChangeNotifier {
     }
   }
 
-  void updateLobbyEntryFee(int entryFee) {
-    if (mode != GameMode.online) return; // Never use coins in P2P!
-    if (_onlineSession != null) {
-      _onlineSession!.updateEntryFee(entryFee);
-    }
-  }
-
-  bool canAffordOnlineEntryFee(int entryFee) =>
-      entryFee <= 0 || coins >= entryFee;
-
   void setMyReady(bool ready) {
     if (_onlineSession != null) {
       _onlineSession!.sendReady(ready);
@@ -817,7 +798,6 @@ class SessionController extends ChangeNotifier {
     if (incoming.lastDiceValue != null) {
       rollingDiceValue = incoming.lastDiceValue!;
     }
-    _maybeChargeOnlineEntryFee(incoming);
     _maybeRecordGameStats(incoming);
     notifyListeners();
     _scheduleAiIfNeeded();
@@ -1030,71 +1010,21 @@ class SessionController extends ChangeNotifier {
     notifyListeners();
   }
 
-  int get activeOfflineCpuReward {
-    if (mode != GameMode.offline || gameState == null) return 0;
-    return CoinRules.offlineRewardForSeats(gameState!.seats);
-  }
-
-  void _maybeChargeOnlineEntryFee(LudoGameState state) {
-    if (mode != GameMode.online || state.entryFee <= 0) return;
-    if (state.phase == TurnPhase.gameOver) return;
-    final code = roomCode ?? '';
-    if (code.isEmpty) return;
-    final key = '${code}_${state.entryFee}';
-    if (lastPaidGameKey == key) return;
-    coins = (coins - state.entryFee).clamp(0, 1 << 30);
-    lastPaidGameKey = key;
-    unawaited(storage.saveCoins(coins));
-    unawaited(storage.saveLastPaidGameKey(key));
-  }
-
   void _maybeRecordGameStats(LudoGameState state) {
     if (gameWinHandled || state.phase != TurnPhase.gameOver) return;
     gameWinHandled = true;
     final winner = state.winner;
     final trackedColor = perspectiveColor;
-    final won = winner == trackedColor && !state.seatFor(trackedColor).isForfeited;
+    final won = winner == trackedColor;
     stats = stats.recordGame(
       won: won,
       captures: state.capturesFor(trackedColor),
       sixes: state.sixesFor(trackedColor),
     );
     unawaited(storage.saveStats(stats));
-
-    if (mode == GameMode.lanP2p) {
-      // P2P games NEVER involve coins.
-      lastCoinPayout = null;
-      lastCoinDelta = null;
-    } else if (mode == GameMode.offline) {
-      final cpuReward = CoinRules.offlineRewardForSeats(state.seats);
-      if (cpuReward > 0 && won) {
-        coins += cpuReward;
-        lastCoinPayout = cpuReward;
-        lastCoinDelta = cpuReward;
-        unawaited(storage.saveCoins(coins));
-      } else {
-        lastCoinPayout = 0;
-        lastCoinDelta = 0;
-      }
+    if (mode == GameMode.offline) {
       savedOfflineGame = null;
       unawaited(storage.saveOfflineGame(null));
-    } else if (mode == GameMode.online) {
-      if (state.entryFee > 0 && state.prizePot > 0) {
-        if (won) {
-          coins += state.prizePot;
-          lastCoinPayout = state.prizePot;
-          lastCoinDelta = state.prizePot - state.entryFee;
-          unawaited(storage.saveCoins(coins));
-        } else {
-          lastCoinPayout = 0;
-          lastCoinDelta = -state.entryFee;
-        }
-        lastPaidGameKey = null;
-        unawaited(storage.saveLastPaidGameKey(null));
-      } else {
-        lastCoinPayout = null;
-        lastCoinDelta = null;
-      }
     }
   }
 
@@ -1233,8 +1163,6 @@ class SessionController extends ChangeNotifier {
     lobby = null;
     gameState = null;
     myColor = null;
-    lastCoinPayout = null;
-    lastCoinDelta = null;
     errorMessage = null;
     isRollingDice = false;
     rollingDiceValue = 1;
